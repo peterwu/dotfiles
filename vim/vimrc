@@ -863,6 +863,22 @@ var lsp_servers = [
         ],
         path: 'typescript-language-server',
         args: ['--stdio']
+    } : {},
+
+    executable('vimls') ? {
+        name: 'vimls',
+        filetype: ['vim'],
+        path: 'vimls',
+        args: [],
+        initializationOptions: {
+            runtimepath: globpath(&runtimepath, '', 0, 1),
+            vimVersion: exists('v:versionlong')
+                ? ((n) => printf('%d.%d.%04d',
+                    n / 1000000,
+                    (n % 1000000) / 10000,
+                    n % 10000))(v:versionlong)
+                : ''
+        }
     } : {}
 ]->filter((_, v) => !empty(v))
 
