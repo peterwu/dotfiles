@@ -10,4 +10,19 @@ if type brew &>/dev/null; then
     if [[ -d "$HOMEBREW_PREFIX/opt/coreutils/libexec/gnubin" ]]; then
         _path_prepend "$HOMEBREW_PREFIX/opt/coreutils/libexec/gnubin"
     fi
+
+    # gcc
+    if [[ -d "$HOMEBREW_PREFIX/opt/gcc/bin" ]]; then
+        _path_prepend "$HOMEBREW_PREFIX/opt/gcc/bin"
+    fi
+
+    # lldb
+    if [[ -d "$HOMEBREW_PREFIX/opt/lldb/bin" ]]; then
+        _path_prepend "$HOMEBREW_PREFIX/opt/lldb/bin"
+    fi
+
+    # llvm
+    if [[ -d "$HOMEBREW_PREFIX/opt/llvm/bin" ]]; then
+        _path_prepend "$HOMEBREW_PREFIX/opt/llvm/bin"
+    fi
 fi
