@@ -713,6 +713,7 @@ if executable('fzf')
     # key binds
     nnoremap <silent> <Leader>ff <Cmd>FzfFiles<CR>
     nnoremap <silent> <Leader>fb <Cmd>FzfBuffers<CR>
+    nnoremap <silent> <Leader>fc <Cmd>FzfChanges<CR>
     nnoremap <silent> <Leader>fg <Cmd>FzfCommits<CR>
     nnoremap <silent> <Leader>fj <Cmd>FzfJumps<CR>
     nnoremap <silent> <Leader>fm <Cmd>FzfMaps<CR>
@@ -722,14 +723,13 @@ if executable('fzf')
     nnoremap <silent> <Leader>fl <Cmd>FzfLines<CR>
     nnoremap <silent> <Leader>f/ <Cmd>FzfHistory/<CR>
     nnoremap <silent> <Leader>f: <Cmd>FzfHistory:<CR>
-    nnoremap <silent> <Leader>f` <Cmd>FzfMarks<CR>
-    nnoremap <silent> <Leader>f# <Cmd>FzfTags<CR>
+    nnoremap <silent> <Leader>fk <Cmd>FzfMarks<CR>
+    nnoremap <silent> <Leader>ft <Cmd>FzfTags<CR>
 
-    nnoremap <silent> <LocalLeader>fc <Cmd>FzfChanges<CR>
-    nnoremap <silent> <LocalLeader>fg <Cmd>FzfBCommits<CR>
-    nnoremap <silent> <LocalLeader>fl <Cmd>FzfBLines<CR>
-    nnoremap <silent> <LocalLeader>f` <Cmd>FzfBMarks<CR>
-    nnoremap <silent> <LocalLeader>f# <Cmd>FzfBTags<CR>
+    nnoremap <silent> <Leader>fG <Cmd>FzfBCommits<CR>
+    nnoremap <silent> <Leader>fL <Cmd>FzfBLines<CR>
+    nnoremap <silent> <Leader>fK <Cmd>FzfBMarks<CR>
+    nnoremap <silent> <Leader>fT <Cmd>FzfBTags<CR>
 
     command! -nargs=0 FzfBCommits FzfCommits(expand('%:p'))
     command! -nargs=0 FzfCommits  FzfCommits()
@@ -901,30 +901,30 @@ augroup lsp_attached | autocmd!
 augroup END
 
 def SetLspKeymaps(): void
-    nnoremap <buffer> <LocalLeader>gd <Cmd>LspGotoDefinition<CR>
-    nnoremap <buffer> <LocalLeader>gh <Cmd>LspGotoDeclaration<CR>
-    nnoremap <buffer> <LocalLeader>gi <Cmd>LspGotoImpl<CR>
-    nnoremap <buffer> <LocalLeader>go <Cmd>LspDocumentSymbol<CR>
-    nnoremap <buffer> <LocalLeader>gr <Cmd>LspShowReferences<CR>
-    nnoremap <buffer> <LocalLeader>gt <Cmd>LspGotoTypeDef<CR>
+    nnoremap <buffer> <Leader>gd <Cmd>LspGotoDefinition<CR>
+    nnoremap <buffer> <Leader>gh <Cmd>LspGotoDeclaration<CR>
+    nnoremap <buffer> <Leader>gi <Cmd>LspGotoImpl<CR>
+    nnoremap <buffer> <Leader>go <Cmd>LspDocumentSymbol<CR>
+    nnoremap <buffer> <Leader>gr <Cmd>LspShowReferences<CR>
+    nnoremap <buffer> <Leader>gt <Cmd>LspGotoTypeDef<CR>
 
-    nnoremap <buffer> <LocalLeader>gD <Cmd>LspPeekDefinition<CR>
-    nnoremap <buffer> <LocalLeader>gH <Cmd>LspPeekDeclaration<CR>
-    nnoremap <buffer> <LocalLeader>gI <Cmd>LspPeekImpl<CR>
-    nnoremap <buffer> <LocalLeader>gO <Cmd>LspSymbolSearch<CR>
-    nnoremap <buffer> <LocalLeader>gR <Cmd>LspPeekReferences<CR>
-    nnoremap <buffer> <LocalLeader>gT <Cmd>LspPeekTypeDef<CR>
+    nnoremap <buffer> <Leader>gD <Cmd>LspPeekDefinition<CR>
+    nnoremap <buffer> <Leader>gH <Cmd>LspPeekDeclaration<CR>
+    nnoremap <buffer> <Leader>gI <Cmd>LspPeekImpl<CR>
+    nnoremap <buffer> <Leader>gO <Cmd>LspSymbolSearch<CR>
+    nnoremap <buffer> <Leader>gR <Cmd>LspPeekReferences<CR>
+    nnoremap <buffer> <Leader>gT <Cmd>LspPeekTypeDef<CR>
 
-    nnoremap <buffer> <LocalLeader>gk <Cmd>LspIncomingCalls<CR>
-    nnoremap <buffer> <LocalLeader>gj <Cmd>LspOutgoingCalls<CR>
+    nnoremap <buffer> <Leader>gk <Cmd>LspIncomingCalls<CR>
+    nnoremap <buffer> <Leader>gj <Cmd>LspOutgoingCalls<CR>
 
-    nnoremap <buffer> <LocalLeader>ga <Cmd>LspCodeAction<CR>
-    nnoremap <buffer> <LocalLeader>gf <Cmd>LspFormat<CR>
-    nnoremap <buffer> <LocalLeader>gx <Cmd>LspCodeLens<CR>
-    nnoremap <buffer> <LocalLeader>gy <Cmd>LspOutline<CR>
-    nnoremap <buffer> <LocalLeader>gz <Cmd>LspFold<CR>
-    nnoremap <buffer> <LocalLeader>g~ <Cmd>LspInlayHints toggle<CR>
-    nnoremap <buffer> <LocalLeader>g! <Cmd>LspDiagShow<CR>
+    nnoremap <buffer> <Leader>ga <Cmd>LspCodeAction<CR>
+    nnoremap <buffer> <Leader>gf <Cmd>LspFormat<CR>
+    nnoremap <buffer> <Leader>gx <Cmd>LspCodeLens<CR>
+    nnoremap <buffer> <Leader>gy <Cmd>LspOutline<CR>
+    nnoremap <buffer> <Leader>gz <Cmd>LspFold<CR>
+    nnoremap <buffer> <Leader>g~ <Cmd>LspInlayHints toggle<CR>
+    nnoremap <buffer> <Leader>g! <Cmd>LspDiagShow<CR>
 
     inoremap <buffer> <C-k> <Cmd>LspShowSignature<CR>
     nnoremap <buffer> K     <Cmd>LspHover<CR>
