@@ -786,6 +786,17 @@ endif
 g:paqs->add(['tommcdo/vim-lion', {as: 'lion'}])
 g:lion_squeeze_spaces = 1
 
+# llama
+g:paqs->add(['/ggml-org/llama.vim', {as: 'llama'}])
+g:llama_config = {
+    endpoint_fim:  'http://127.0.0.1:9931/infill',
+    endpoint_inst: 'http://127.0.0.1:9931/v1/chat/completions',
+    model_fim:     'ggml-org/Qwen2.5-Coder-7B-Q8_0-GGUF:Q8_0',
+    model_inst:    'ggml-org/Qwen2.5-Coder-7B-Q8_0-GGUF:Q8_0',
+
+    show_info: 0
+}
+
 # lsp
 g:paqs->add(['yegappan/lsp', {as: 'lsp'}])
 var lsp_opts = {
