@@ -932,7 +932,7 @@ def SetLspKeymaps(): void
     nnoremap <buffer> <Leader>ga <Cmd>LspCodeAction<CR>
     nnoremap <buffer> <Leader>gf <Cmd>LspFormat<CR>
     nnoremap <buffer> <Leader>gx <Cmd>LspCodeLens<CR>
-    nnoremap <buffer> <Leader>gy <Cmd>LspOutline<CR>
+    nnoremap <buffer> <Leader>gy <Cmd>LspOutline toggle<CR>
     nnoremap <buffer> <Leader>gz <Cmd>LspFold<CR>
     nnoremap <buffer> <Leader>g~ <Cmd>LspInlayHints toggle<CR>
     nnoremap <buffer> <Leader>g! <Cmd>LspDiagShow<CR>
