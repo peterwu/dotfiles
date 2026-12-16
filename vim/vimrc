@@ -801,7 +801,9 @@ packadd! nohlsearch
 
 # osc52 (clipboard access via terminal OSC 52, e.g. over SSH)
 packadd! osc52
-autocmd VimEnter * ++once set clipmethod+=osc52
+augroup osc52_clipboard | autocmd!
+    autocmd VimEnter * ++once set clipmethod+=osc52
+augroup END
 
 # netrw
 g:netrw_banner       = 0
