@@ -841,10 +841,12 @@ g:paqs->add(['tpope/vim-surround',   {as: 'surround'}])
 if executable('fzf')
     g:paqs->add(['junegunn/fzf.vim', {as: 'fzf'}])
 
-    if executable('brew')
-        const fzf_prefix = system('brew --prefix fzf')->trim()
-        execute $'set runtimepath+={fzf_prefix}'
-    endif
+    for fzf_prefix in ['/opt/homebrew/opt/fzf', '/usr/local/opt/fzf']
+        if fzf_prefix->isdirectory()
+            execute $'set runtimepath+={fzf_prefix}'
+            break
+        endif
+    endfor
 
     g:fzf_vim = {
         command_prefix: 'Fzf',
