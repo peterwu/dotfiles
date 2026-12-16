@@ -487,7 +487,7 @@ enddef
 
 def GitStatusOutCb(dir: string, gen: number, ch: channel, msg: string): void
     if git_status_gen->get(dir, -1) != gen | return | endif
-    git_status_pending[dir] = git_status_pending->get(dir, []) + [msg]
+    git_status_pending[dir]->add(msg)
 enddef
 
 def GitStatusCloseCb(dir: string, gen: number, buf: number, ch: channel): void
@@ -535,11 +535,21 @@ def StartGitStatusJob(dir: string, buf: number): void
     git_status_gen[dir] = gen
     git_status_pending[dir] = []
 
-    const job = job_start(['git', '-C', dir, '--no-optional-locks', 'status',
-        '--branch', '--porcelain=2', '--untracked-files=normal'],
-        {'out_io': 'pipe', 'err_io': 'out', 'mode': 'nl',
-         'out_cb': function('GitStatusOutCb', [dir, gen]),
-         'close_cb': function('GitStatusCloseCb', [dir, gen, buf])})
+    const job = job_start([
+        'git',
+        '-C',
+        dir,
+        '--no-optional-locks',
+        'status',
+        '--branch',
+        '--porcelain=2',
+        '--no-ahead-behind',
+        '--untracked-files=normal'
+    ], {
+    out_io: 'pipe', 'err_io': 'out', 'mode': 'nl',
+    out_cb: function('GitStatusOutCb', [dir, gen]),
+    close_cb: function('GitStatusCloseCb', [dir, gen, buf])
+    })
     git_status_jobs[dir] = job
 
     if job_status(job) == 'fail'
