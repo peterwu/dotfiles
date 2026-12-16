@@ -383,7 +383,8 @@ augroup END
 
 augroup update_status_line | autocmd!
     autocmd BufEnter,WinEnter * HighlightStatusLine()
-    autocmd BufWritePost,FocusGained * HighlightStatusLine(true)
+    autocmd BufWritePost,FocusGained,ShellCmdPost * HighlightStatusLine(true)
+    autocmd CursorHold * HighlightStatusLine()
     autocmd ModeChanged,VimResized * redrawstatus!
 augroup END
 
@@ -445,6 +446,8 @@ def GetVimMode(): string
 enddef
 
 var git_status_cache = {}
+var git_status_time = {}
+const git_status_ttl = 5.0 # seconds
 var git_status_color = ''
 const has_git = executable('git') > 0
 var git_status_jobs = {}
@@ -523,6 +526,7 @@ def GitStatusFinish(dir: string, gen: number, buf: number, state: dict<any>): vo
         : {branch: '', dirty: false}
     const changed = git_status_cache->get(dir, {}) != status
     git_status_cache[dir] = status
+    git_status_time[dir] = reltime()
 
     if bufexists(buf)
         setbufvar(buf, 'git_branch_status', GitStatusText(status))
@@ -578,6 +582,7 @@ def HighlightGitBranchStatus(force: bool = false): void
 
     if force
         git_status_cache = {}
+        git_status_time = {}
         for dir in keys(git_status_jobs)
             git_status_gen[dir] = git_status_gen->get(dir, 0) + 1
             job_stop(git_status_jobs[dir])
@@ -590,13 +595,17 @@ def HighlightGitBranchStatus(force: bool = false): void
 
     const dir = file->fnamemodify(':h')
     const status = git_status_cache->get(dir, {})
-    if !status->empty()
+    if status->empty()
+        # Cache miss: blank for now, the job callback fills it in.
+        b:git_branch_status = ''
+    else
         ShowGitStatus(status)
-        return
+        # An expired entry stays on screen while it is refreshed.
+        if git_status_time[dir]->reltime()->reltimefloat() < git_status_ttl
+            return
+        endif
     endif
 
-    # Cache miss: blank for now, the job callback fills it in.
-    b:git_branch_status = ''
     if !git_status_jobs->has_key(dir)
         StartGitStatusJob(dir, bufnr())
     endif
