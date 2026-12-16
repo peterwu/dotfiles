@@ -492,6 +492,11 @@ def GitRoot(dir: string): string
     return dir
 enddef
 
+# Symlinks are followed, so a linked file reports its target's repository.
+def FileGitRoot(file: string): string
+    return GitRoot(file->resolve()->fnamemodify(':h'))
+enddef
+
 def GitStatusText(status: dict<any>): string
     return status.branch->empty() ? '' : $'* {status.branch}'
 enddef
@@ -550,7 +555,7 @@ def GitStatusFinish(root: string, gen: number, state: dict<any>): void
     # Every buffer in this repository shares the result.
     for info in getbufinfo({bufloaded: 1})
         if !info.name->empty() && getbufvar(info.bufnr, '&buftype') == ''
-                && GitRoot(info.name->fnamemodify(':h')) == root
+                && FileGitRoot(info.name->fnamemodify(':p')) == root
             setbufvar(info.bufnr, 'git_branch_status', GitStatusText(status))
         endif
     endfor
@@ -559,7 +564,7 @@ def GitStatusFinish(root: string, gen: number, state: dict<any>): void
     # on screen.
     const file = expand('%:p')
     if changed && &buftype == '' && !file->empty()
-            && GitRoot(file->fnamemodify(':h')) == root
+            && FileGitRoot(file) == root
         ShowGitStatus(status)
         execute 'redrawstatus!'
     endif
@@ -615,7 +620,7 @@ def HighlightGitBranchStatus(force: bool = false): void
         endfor
     endif
 
-    const root = GitRoot(file->fnamemodify(':h'))
+    const root = FileGitRoot(file)
     const status = git_status_cache->get(root, {})
     if status->empty()
         # Cache miss: blank for now, the job callback fills it in.
@@ -946,7 +951,7 @@ if executable('fzf')
     command! -nargs=0 FzfCommits  FzfCommits()
 
     def FzfCommits(file: string = ''): void
-        const path = expand('%:p')
+        const path = expand('%:p')->resolve()
         const dir = path->empty() || !&buftype->empty()
             ? getcwd()
             : path->fnamemodify(':h')
@@ -954,7 +959,7 @@ if executable('fzf')
         var source = $'{git} log --oneline --color=always'
 
         if !file->empty() && file->filereadable()
-            source ..= ' --follow -- ' .. file->shellescape()
+            source ..= ' --follow -- ' .. file->resolve()->shellescape()
         endif
 
         fzf#run(fzf#wrap({
