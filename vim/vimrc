@@ -1059,8 +1059,8 @@ augroup lsp_attached | autocmd!
     autocmd User LspAttached {
         SetLspKeymaps()
 
-        autocmd! CursorHold <buffer>
-        autocmd CursorHold <buffer> silent! LspDiagCurrent
+        autocmd! lsp_attached CursorHold <buffer>
+        autocmd lsp_attached CursorHold <buffer> silent! LspDiagCurrent
 
         setlocal tagfunc=lsp#lsp#TagFunc
         setlocal formatexpr=lsp#lsp#FormatExpr()
