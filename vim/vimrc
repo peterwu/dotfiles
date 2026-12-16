@@ -490,7 +490,23 @@ def GitStatusOutCb(dir: string, gen: number, ch: channel, msg: string): void
     git_status_pending[dir]->add(msg)
 enddef
 
-def GitStatusCloseCb(dir: string, gen: number, buf: number, ch: channel): void
+# close_cb (all output read) and exit_cb (exit code known) can fire in either
+# order, so finish only once both have run.
+def GitStatusCloseCb(dir: string, gen: number, buf: number,
+        state: dict<any>, ch: channel): void
+    state.closed = true
+    GitStatusFinish(dir, gen, buf, state)
+enddef
+
+def GitStatusExitCb(dir: string, gen: number, buf: number,
+        state: dict<any>, job: job, code: number): void
+    state.exitval = code
+    GitStatusFinish(dir, gen, buf, state)
+enddef
+
+def GitStatusFinish(dir: string, gen: number, buf: number, state: dict<any>): void
+    if !state->has_key('closed') || !state->has_key('exitval') | return | endif
+
     # Ignore callbacks from a job superseded by a forced refresh.
     if git_status_gen->get(dir, -1) != gen | return | endif
 
@@ -502,14 +518,7 @@ def GitStatusCloseCb(dir: string, gen: number, buf: number, ch: channel): void
         remove(git_status_jobs, dir)
     endif
 
-    var exitval = -1
-    try
-        exitval = job_info(ch_getjob(ch)).exitval
-    catch
-        exitval = -1
-    endtry
-
-    const status = exitval == 0
+    const status = state.exitval == 0
         ? ParseGitStatus(lines)
         : {branch: '', dirty: false}
     const changed = git_status_cache->get(dir, {}) != status
@@ -535,6 +544,7 @@ def StartGitStatusJob(dir: string, buf: number): void
     git_status_gen[dir] = gen
     git_status_pending[dir] = []
 
+    var state: dict<any> = {}
     const job = job_start([
         'git',
         '-C',
@@ -548,7 +558,8 @@ def StartGitStatusJob(dir: string, buf: number): void
     ], {
     out_io: 'pipe', 'err_io': 'out', 'mode': 'nl',
     out_cb: function('GitStatusOutCb', [dir, gen]),
-    close_cb: function('GitStatusCloseCb', [dir, gen, buf])
+    close_cb: function('GitStatusCloseCb', [dir, gen, buf, state]),
+    exit_cb: function('GitStatusExitCb', [dir, gen, buf, state])
     })
     git_status_jobs[dir] = job
 
