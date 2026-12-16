@@ -202,9 +202,9 @@ nnoremap Y     yg_
 nnoremap <C-L> <Cmd>nohlsearch<Bar>diffupdate<Bar>normal! <C-L><CR>
 inoremap <C-U> <C-G>u<C-U>
 inoremap <C-W> <C-G>u<C-W>
-xnoremap *     y/\V<C-R>"<CR>
-xnoremap #     y?\V<C-R>"<CR>
 nnoremap &     <Cmd>&&<CR>
+xnoremap *     y/\V<C-R>=escape(@", '/\')->substitute('\n', '\\n', 'g')<CR><CR>
+xnoremap #     y?\V<C-R>=escape(@", '?\')->substitute('\n', '\\n', 'g')<CR><CR>
 
 nnoremap <silent> <Leader>y  "+y
 xnoremap <silent> <Leader>y  "+y
