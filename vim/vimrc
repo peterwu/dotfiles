@@ -802,7 +802,7 @@ def Paq_Update(): void
 
         const doc_dir = $'{dir}/doc'
         if doc_dir->isdirectory()
-            execute 'helptags' doc_dir
+            execute 'helptags' doc_dir->fnameescape()
         endif
 
         const fmt = $'%{max + 1}s: %s'
