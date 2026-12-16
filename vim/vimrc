@@ -227,10 +227,11 @@ nnoremap <Leader><S-Tab> <Cmd>Lexplore!<CR>
 # }}}
 
 # commands {{{
-
-def Grep(...params: list<string>): string
-    const args = params->join(' ')->expandcmd()
-    const cmd = &grepprg->substitute('\$\*', args, '')
+def Grep(args: string): string
+    const expanded = args->substitute(
+        '\(^\|\s\)\zs\(%\|#\|<cword>\|<cWORD>\)\(:[phtre]\)*\ze\($\|\s\)',
+        (m) => expand(m[0])->shellescape(), 'g')
+    const cmd = &grepprg->substitute('\$\*', (_) => expanded, '')
     return system(cmd)
 enddef
 
