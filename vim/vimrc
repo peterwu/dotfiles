@@ -646,7 +646,9 @@ def Paq_Update(): void
     const max = paqs->mapnew((k, _) => len(k))->max()
 
     for [as, paq] in paqs->items()
-        const [dir, url] = paq->values()
+        const dir = paq.dir
+        const url = paq.url
+
         const sed_rm_ansi_esc_chars = printf('%s %s %s',
             'sed',
             '-e "s/[^[:print:]]\\[[0-9;]*[a-zA-Z]//g"',
@@ -655,11 +657,11 @@ def Paq_Update(): void
         # check if it has been git cloned already
         const git_cmd = finddir('.git', dir)->empty()
             ? printf('%s | %s',
-                $'git clone --depth=1 {url} {dir}',
+                $'git clone --depth=1 {url->shellescape()} {dir->shellescape()}',
                 sed_rm_ansi_esc_chars)
             : printf('%s && %s 2>&1 | %s',
-                $'git -C {dir} fetch --depth=1',
-                $'git -C {dir} reset --hard FETCH_HEAD',
+                $'git -C {dir->shellescape()} fetch --depth=1',
+                $'git -C {dir->shellescape()} reset --hard FETCH_HEAD',
                 sed_rm_ansi_esc_chars)
         const git_cmd_result = system(git_cmd)->split('\n')
 
