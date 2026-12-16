@@ -344,12 +344,22 @@ def g:DrawQfStatusLine(): string
     ]->join('')
 enddef
 
+def UpdateColorColumn(): void
+    if exists('w:colorcolumn_id')
+        try
+            matchdelete(w:colorcolumn_id)
+        catch
+            # stale id, e.g. clearmatches() in the man pager
+        endtry
+        unlet w:colorcolumn_id
+    endif
+    if &textwidth > 0
+        w:colorcolumn_id = matchadd('ColorColumn', $'\%{&textwidth + 1}v.')
+    endif
+enddef
+
 augroup show_color_column_per_line | autocmd!
-    autocmd FileType * {
-        if &textwidth > 0
-            matchadd('ColorColumn', $'\%{&textwidth + 1}v.')
-        endif
-    }
+    autocmd FileType,BufWinEnter,WinEnter * UpdateColorColumn()
 augroup END
 
 augroup show_listchars_when_insert | autocmd!
