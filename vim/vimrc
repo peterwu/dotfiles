@@ -360,7 +360,8 @@ augroup override_colors | autocmd!
 augroup END
 
 augroup update_status_line | autocmd!
-    autocmd BufEnter,BufWritePost,WinEnter * HighlightStatusLine()
+    autocmd BufEnter,WinEnter * HighlightStatusLine()
+    autocmd BufWritePost,FocusGained * HighlightStatusLine(true)
     autocmd ModeChanged,VimResized * redrawstatus!
 augroup END
 
@@ -379,8 +380,8 @@ augroup END
 
 # status line {{{
 
-def HighlightStatusLine(): void
-    HighlightGitBranchStatus()
+def HighlightStatusLine(force_git: bool = false): void
+    HighlightGitBranchStatus(force_git)
 
     Highlight('StatusBlank',      'Black',    'LightGray', 'NONE')
     Highlight('StatusFileName',   'Black',    'LightGray', 'bold')
@@ -420,36 +421,144 @@ def GetVimMode(): string
     return mode
 enddef
 
-def HighlightGitBranchStatus(): void
-    if executable('git') < 1 | return | endif
+var git_status_cache = {}
+var git_status_color = ''
+const has_git = executable('git') > 0
+var git_status_jobs = {}
+var git_status_pending = {}
+var git_status_gen = {}
 
-    const git_dir = expand('%:p:h:S')
-    const git_cmd = $'git -C {git_dir} status --branch --porcelain=2'
-    silent! const lines = system(git_cmd)->split('\n')
+# `git status --porcelain=2 --branch` headers:
+#   # branch.head <branch> | (detached)   Current branch.
+#   # branch.ab +<ahead> -<behind>        If upstream is set.
+# Any non-# line is a changed/untracked entry (dirty).
+def ParseGitStatus(lines: list<string>): dict<any>
+    var branch = ''
+    var dirty = false
+    for line in lines
+        if line =~# '^# branch\.head '
+            branch = line[14 :]
+            if dirty | break | endif
+        elseif line !~# '^# '
+            dirty = true
+            if !branch->empty() | break | endif
+        endif
+    endfor
+    return {branch: branch, dirty: dirty}
+enddef
 
-    # Line                                  Notes
-    # ------------------------------------------------------------
-    # branch.oid <commit> | (initial)       Current commit.
-    # branch.head <branch> | (detached)     Current branch.
-    # branch.upstream <upstream_branch>     If upstream is set.
-    # branch.ab +<ahead> -<behind>          If upstream is set and
-    #                                       the commit is present.
-    # ------------------------------------------------------------
+def GitStatusText(status: dict<any>): string
+    return status.branch->empty() ? '' : $'* {status.branch}'
+enddef
 
-    if v:shell_error > 0
-        Highlight('StatusGitBranchStatus', 'Black', 'LightGray')
+def ShowGitStatus(status: dict<any>): void
+    const color = status.branch->empty() ? 'Black'
+        : status.dirty ? 'DarkRed' : 'DarkGreen'
+    if color != git_status_color
+        Highlight('StatusGitBranchStatus', color, 'LightGray')
+        git_status_color = color
+    endif
+    b:git_branch_status = GitStatusText(status)
+enddef
+
+def GitStatusOutCb(dir: string, gen: number, ch: channel, msg: string): void
+    if git_status_gen->get(dir, -1) != gen | return | endif
+    git_status_pending[dir] = git_status_pending->get(dir, []) + [msg]
+enddef
+
+def GitStatusCloseCb(dir: string, gen: number, buf: number, ch: channel): void
+    # Ignore callbacks from a job superseded by a forced refresh.
+    if git_status_gen->get(dir, -1) != gen | return | endif
+
+    const lines = git_status_pending->get(dir, [])
+    if git_status_pending->has_key(dir)
+        remove(git_status_pending, dir)
+    endif
+    if git_status_jobs->has_key(dir)
+        remove(git_status_jobs, dir)
+    endif
+
+    var exitval = -1
+    try
+        exitval = job_info(ch_getjob(ch)).exitval
+    catch
+        exitval = -1
+    endtry
+
+    const status = exitval == 0
+        ? ParseGitStatus(lines)
+        : {branch: '', dirty: false}
+    const changed = git_status_cache->get(dir, {}) != status
+    git_status_cache[dir] = status
+
+    if bufexists(buf)
+        setbufvar(buf, 'git_branch_status', GitStatusText(status))
+    endif
+
+    # Only touch the global highlight when the completed repo is the one
+    # on screen; other buffers pick the result up from the cache on
+    # their next BufEnter.
+    const file = expand('%:p')
+    if changed && &buftype == '' && !file->empty()
+            && file->fnamemodify(':h') == dir
+        ShowGitStatus(status)
+        execute 'redrawstatus!'
+    endif
+enddef
+
+def StartGitStatusJob(dir: string, buf: number): void
+    const gen = git_status_gen->get(dir, 0) + 1
+    git_status_gen[dir] = gen
+    git_status_pending[dir] = []
+
+    const job = job_start(['git', '-C', dir, '--no-optional-locks', 'status',
+        '--branch', '--porcelain=2', '--untracked-files=normal'],
+        {'out_io': 'pipe', 'err_io': 'out', 'mode': 'nl',
+         'out_cb': function('GitStatusOutCb', [dir, gen]),
+         'close_cb': function('GitStatusCloseCb', [dir, gen, buf])})
+    git_status_jobs[dir] = job
+
+    if job_status(job) == 'fail'
+        remove(git_status_jobs, dir)
+        remove(git_status_pending, dir)
+    endif
+enddef
+
+def HighlightGitBranchStatus(force: bool = false): void
+    const file = expand('%:p')
+    if !has_git || file->empty() || &buftype != ''
         b:git_branch_status = ''
         return
     endif
 
-    const branch = lines->copy()
-        ->filter('v:val =~ "^# branch.head"')[0]->split()[2]
-    const dirty = !lines->copy()->filter('v:val !~ "^# "')->empty()
-    const color = dirty ? 'DarkRed' : 'DarkGreen'
+    if force
+        git_status_cache = {}
+        for dir in keys(git_status_jobs)
+            git_status_gen[dir] = git_status_gen->get(dir, 0) + 1
+            job_stop(git_status_jobs[dir])
+            remove(git_status_jobs, dir)
+            if git_status_pending->has_key(dir)
+                remove(git_status_pending, dir)
+            endif
+        endfor
+    endif
 
-    Highlight('StatusGitBranchStatus', color, 'LightGray')
-    b:git_branch_status = $'* {branch}'
+    const dir = file->fnamemodify(':h')
+    const status = git_status_cache->get(dir, {})
+    if !status->empty()
+        ShowGitStatus(status)
+        return
+    endif
+
+    # Cache miss: blank for now, the job callback fills it in.
+    b:git_branch_status = ''
+    if !git_status_jobs->has_key(dir)
+        StartGitStatusJob(dir, bufnr())
+    endif
 enddef
+
+command! -nargs=0 GitStatusRefresh HighlightGitBranchStatus(true)
+nnoremap <silent> <Leader>gg <Cmd>GitStatusRefresh<CR>
 
 def GetFileSize(): string
     const file = expand('%:p')
