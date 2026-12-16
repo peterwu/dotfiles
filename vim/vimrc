@@ -414,14 +414,15 @@ enddef
 def GetVimMode(): string
     # :help mode()
     const mode_color_map = {
-        N: 'DarkBlue',
-        V: 'DarkCyan',
-        O: 'DarkMagenta',
-        S: 'DarkYellow',
-        I: 'DarkGreen',
-        R: 'DarkRed',
-        C: 'Brown',
-        T: 'Black'
+        'N': 'DarkBlue',
+        'V': 'DarkCyan',
+        'O': 'DarkMagenta',
+        'S': 'DarkYellow',
+        'I': 'DarkGreen',
+        'R': 'DarkRed',
+        'C': 'Brown',
+        'T': 'Black',
+        '!': 'DarkGray'
     }
 
     var mode = mode()->toupper()
@@ -434,7 +435,7 @@ def GetVimMode(): string
         mode = 'S'
     endif
 
-    const color = mode_color_map[mode]
+    const color = mode_color_map->get(mode, 'Black')
     Highlight('StatusVimMode', color, 'White', 'bold,inverse')
     return mode
 enddef
