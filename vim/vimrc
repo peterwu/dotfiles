@@ -172,8 +172,8 @@ nnoremap <silent> ]Q <Cmd>clast<CR>
 
 def ToggleQuickfixWindow(type: string): void
     const [value, prefix] = type == 'qf'
-        ? ['v:val.quickfix', 'c']
-        : ['v:val.loclist',  'l']
+        ? ['v:val.tabnr == tabpagenr() && v:val.quickfix', 'c']
+        : ['v:val.tabnr == tabpagenr() && v:val.loclist',  'l']
 
     const cmd = getwininfo()->filter(value)->empty() ? 'open' : 'close'
     execute 'silent!' $'{prefix}{cmd}'
