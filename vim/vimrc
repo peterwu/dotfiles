@@ -473,7 +473,8 @@ enddef
 def ShowGitStatus(status: dict<any>): void
     const color = status.branch->empty() ? 'Black'
         : status.dirty ? 'DarkRed' : 'DarkGreen'
-    if color != git_status_color
+    if color != git_status_color ||
+            empty(hlget('StatusGitBranchStatus')->get(0, {})->get('guifg', ''))
         Highlight('StatusGitBranchStatus', color, 'LightGray')
         git_status_color = color
     endif
