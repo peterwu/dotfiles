@@ -371,7 +371,7 @@ augroup use_as_man_pager | autocmd!
 
         clearmatches()
 
-        nnoremap <buffer> q <Cmd>qall!<CR>
+        nnoremap <buffer> q <Cmd>quit<CR>
     }
 augroup END
 
