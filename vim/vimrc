@@ -943,8 +943,14 @@ if executable('fzf')
 
     command! -nargs=0 FzfBCommits FzfCommits(expand('%:p'))
     command! -nargs=0 FzfCommits  FzfCommits()
+
     def FzfCommits(file: string = ''): void
-        var source = 'git log --oneline --color=always'
+        const path = expand('%:p')
+        const dir = path->empty() || !&buftype->empty()
+            ? getcwd()
+            : path->fnamemodify(':h')
+        const git = $'git -C {GitRoot(dir)->shellescape()}'
+        var source = $'{git} log --oneline --color=always'
 
         if !file->empty() && file->filereadable()
             source ..= ' --follow -- ' .. file->shellescape()
@@ -953,7 +959,7 @@ if executable('fzf')
         fzf#run(fzf#wrap({
             source: source,
             sink: (line) => {
-                const clean = substitute(line, '\x1b\[[0-9;]*m', '', 'g')
+                const clean = substitute(line, '\e\[[0-9;]*m', '', 'g')
                 const hash = matchstr(clean, '^\x\+')
                 if empty(hash)
                     return
@@ -962,7 +968,7 @@ if executable('fzf')
                 execute 'new'
                 setlocal buftype=nofile bufhidden=wipe noswapfile nobuflisted
 
-                const cmd = 'git show ' .. shellescape(hash)
+                const cmd = $'{git} show {shellescape(hash)}'
                 setline(1, systemlist(cmd))
 
                 setlocal filetype=git nomodifiable readonly
