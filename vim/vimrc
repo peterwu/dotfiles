@@ -308,7 +308,13 @@ augroup no_number_for_old_term | autocmd!
 augroup END
 
 augroup no_trailing_whitespaces | autocmd!
-    autocmd BufWritePre * :%s/\s\+$//e
+    autocmd BufWritePre * {
+        if &buftype == '' && !&binary
+            const view = winsaveview()
+            :keeppatterns :%s/\s\+$//e
+            winrestview(view)
+        endif
+    }
 augroup END
 
 augroup setup_quickfix | autocmd!
