@@ -234,9 +234,25 @@ command! -nargs=+ -complete=file_in_path -bar LGrep lgetexpr Grep(<f-args>)
 
 # force saving files that otherwise require sudoedit
 command! -nargs=0 SudoWrite {
-    silent! write !sudo tee % > /dev/null
-    edit!
-    echo $'{expand('%:p')} saved!'
+    const file = expand('%:p')->resolve()
+
+    if file->empty() || !&buftype->empty()
+        echoerr 'Not a regular file'
+        return
+    endif
+
+    execute $'silent write !sudo tee -- {file->shellescape(true)} > /dev/null'
+
+    if v:shell_error == 0
+        const view = winsaveview()
+        silent edit!
+        winrestview(view)
+        redraw!
+        echo $'{file} saved!'
+    else
+        redraw!
+        echoerr $'SudoWrite: Failed to save {file} (exit code {v:shell_error})'
+    endif
 }
 
 # }}}
