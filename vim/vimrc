@@ -766,7 +766,7 @@ def Paq_Init(): void
 
     for [name, args] in g:paqs
         const url = $'https://github.com/{name}'
-        const as = args->get('as', name->split('/')[1])
+        const as = args->get('as', name->split('/')->get(1, name))
         const dir = printf('%s/%s',
             args->get('opt', false) ? pack.opt_dir : pack.start_dir,
             as)
@@ -804,7 +804,7 @@ def Paq_Update(): void
         endif
 
         const fmt = $'%{max + 1}s: %s'
-        echo printf(fmt, as, git_cmd_result[0])
+        echo printf(fmt, as, git_cmd_result->get(0, '<no output>'))
     endfor
 enddef
 
