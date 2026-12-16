@@ -227,17 +227,35 @@ nnoremap <Leader><S-Tab> <Cmd>Lexplore!<CR>
 # }}}
 
 # commands {{{
+def ExpandGrepToken(token: string): string
+    # A word such as #include is a pattern, not the alternate file.
+    if token =~ '^#[^#:[:digit:]]'
+        return shellescape(token)
+    endif
+
+    const values = token == '##'
+        ? argv()
+        : [expand(token->substitute(':S', '', 'g'))]
+    if values->empty() || values[0]->empty()
+        throw $'Grep: nothing to expand for {token}'
+    endif
+    return values->mapnew((_, v) => shellescape(v))->join()
+enddef
+
 def Grep(args: string): string
+    # Expand standalone tokens only; leave the rest as typed.
     const expanded = args->substitute(
-        '\(^\|\s\)\zs\(%\|#\|<cword>\|<cWORD>\)\(:[phtre]\)*\ze\($\|\s\)',
-        (m) => expand(m[0])->shellescape(), 'g')
+        '\(^\|\s\)\zs\(##\|\(%\|#\d*\|<cword>\|<cWORD>\|<cfile>\)\(:[p8~.htreS]\)*'
+            .. '\|#[^#:[:digit:][:space:]]\S*\)\ze\($\|\s\)',
+        (m) => ExpandGrepToken(m[0]), 'g')
+    # A function replacement keeps & and \ literal.
     const cmd = &grepprg->substitute('\$\*', (_) => expanded, '')
     return system(cmd)
 enddef
 
 # instant grep + quickfix
-command! -nargs=+ -complete=file_in_path -bar Grep  cgetexpr Grep(<f-args>)
-command! -nargs=+ -complete=file_in_path -bar LGrep lgetexpr Grep(<f-args>)
+command! -nargs=+ -complete=file_in_path Grep  cgetexpr Grep(<q-args>)
+command! -nargs=+ -complete=file_in_path LGrep lgetexpr Grep(<q-args>)
 
 # force saving files that otherwise require sudoedit
 command! -nargs=0 SudoWrite {
@@ -385,7 +403,7 @@ augroup END
 augroup update_status_line | autocmd!
     autocmd BufEnter,WinEnter * HighlightStatusLine()
     autocmd BufWritePost,FocusGained,ShellCmdPost * HighlightStatusLine(true)
-    autocmd CursorHold * HighlightStatusLine()
+    autocmd CursorHold * HighlightGitBranchStatus()
     autocmd ModeChanged,VimResized * redrawstatus!
 augroup END
 
