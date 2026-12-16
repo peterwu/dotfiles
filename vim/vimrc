@@ -540,7 +540,7 @@ def g:DrawTabLine(): string
             i == selected_tab_nr ? '%#TabLineSel#' : '%#TabLine#',
             # set the tab page number (for mouse clicks): %{i}T
             i,
-            g:GetTabLabel(i),
+            g:GetTabLabel(i)->substitute('%', '%%', 'g'),
             GetTabBuf(i)->getbufvar('&modified') ? '[+] ' : '',
             i != last_tab_nr ? '%#TabLineFill# ' : ''))
 
