@@ -582,7 +582,7 @@ def StartGitStatusJob(root: string): void
         '--no-ahead-behind',
         '--untracked-files=normal'
     ], {
-    out_io: 'pipe', 'err_io': 'out', 'mode': 'nl',
+    out_io: 'pipe', 'err_io': 'null', 'mode': 'nl',
     out_cb: function('GitStatusOutCb', [root, gen]),
     close_cb: function('GitStatusCloseCb', [root, gen, state]),
     exit_cb: function('GitStatusExitCb', [root, gen, state])
