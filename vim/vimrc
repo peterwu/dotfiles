@@ -171,12 +171,16 @@ nnoremap <silent> [Q <Cmd>cfirst<CR>
 nnoremap <silent> ]Q <Cmd>clast<CR>
 
 def ToggleQuickfixWindow(type: string): void
-    const [value, prefix] = type == 'qf'
-        ? ['v:val.tabnr == tabpagenr() && v:val.quickfix', 'c']
-        : ['v:val.tabnr == tabpagenr() && v:val.loclist',  'l']
+    const is_qf = type == 'qf'
 
-    const cmd = getwininfo()->filter(value)->empty() ? 'open' : 'close'
-    execute 'silent!' $'{prefix}{cmd}'
+    const winid = is_qf
+        ? getqflist({winid: 0}).winid
+        : getloclist(0, {winid: 0}).winid
+
+    const prefix = is_qf ? 'c' : 'l'
+    const cmd = winid > 0 ? 'close' : 'open'
+
+    execute $'silent! {prefix}{cmd}'
 enddef
 
 # open/close location list window
