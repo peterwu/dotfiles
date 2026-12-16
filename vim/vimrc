@@ -333,6 +333,7 @@ augroup END
 augroup no_trailing_whitespaces | autocmd!
     autocmd BufWritePre * {
         if &buftype == '' && !&binary
+                && index(['markdown', 'diff'], &filetype) == -1
             const view = winsaveview()
             :keeppatterns :%s/\s\+$//e
             winrestview(view)
