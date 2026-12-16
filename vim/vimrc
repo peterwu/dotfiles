@@ -6,7 +6,9 @@ vim9script
 
 # commons {{{
 
-setenv('VIM_HOME', fnamemodify($MYVIMRC, ':h'))
+setenv('VIM_HOME', empty($MYVIMRC)
+    ? expand('<sfile>:p:h')
+    : fnamemodify($MYVIMRC, ':h'))
 
 def Highlight(group: string, fg='NONE', bg='NONE', style='NONE'): void
     final style_dict = {}
