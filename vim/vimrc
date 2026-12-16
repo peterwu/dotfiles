@@ -473,6 +473,24 @@ def ParseGitStatus(lines: list<string>): dict<any>
     return {branch: branch, dirty: dirty}
 enddef
 
+# The nearest ancestor holding .git (a file in worktrees and submodules),
+# or dir itself if there is none.
+def GitRoot(dir: string): string
+    var path = dir
+    while true
+        const dotgit = path->substitute('/$', '', '') .. '/.git'
+        if isdirectory(dotgit) || filereadable(dotgit)
+            return path
+        endif
+        const parent = path->fnamemodify(':h')
+        if parent == path
+            break
+        endif
+        path = parent
+    endwhile
+    return dir
+enddef
+
 def GitStatusText(status: dict<any>): string
     return status.branch->empty() ? '' : $'* {status.branch}'
 enddef
@@ -488,71 +506,74 @@ def ShowGitStatus(status: dict<any>): void
     b:git_branch_status = GitStatusText(status)
 enddef
 
-def GitStatusOutCb(dir: string, gen: number, ch: channel, msg: string): void
-    if git_status_gen->get(dir, -1) != gen | return | endif
-    git_status_pending[dir]->add(msg)
+def GitStatusOutCb(root: string, gen: number, ch: channel, msg: string): void
+    if git_status_gen->get(root, -1) != gen | return | endif
+    git_status_pending[root]->add(msg)
 enddef
 
 # close_cb (all output read) and exit_cb (exit code known) can fire in either
 # order, so finish only once both have run.
-def GitStatusCloseCb(dir: string, gen: number, buf: number,
+def GitStatusCloseCb(root: string, gen: number,
         state: dict<any>, ch: channel): void
     state.closed = true
-    GitStatusFinish(dir, gen, buf, state)
+    GitStatusFinish(root, gen, state)
 enddef
 
-def GitStatusExitCb(dir: string, gen: number, buf: number,
+def GitStatusExitCb(root: string, gen: number,
         state: dict<any>, job: job, code: number): void
     state.exitval = code
-    GitStatusFinish(dir, gen, buf, state)
+    GitStatusFinish(root, gen, state)
 enddef
 
-def GitStatusFinish(dir: string, gen: number, buf: number, state: dict<any>): void
+def GitStatusFinish(root: string, gen: number, state: dict<any>): void
     if !state->has_key('closed') || !state->has_key('exitval') | return | endif
 
     # Ignore callbacks from a job superseded by a forced refresh.
-    if git_status_gen->get(dir, -1) != gen | return | endif
+    if git_status_gen->get(root, -1) != gen | return | endif
 
-    const lines = git_status_pending->get(dir, [])
-    if git_status_pending->has_key(dir)
-        remove(git_status_pending, dir)
+    const lines = git_status_pending->get(root, [])
+    if git_status_pending->has_key(root)
+        remove(git_status_pending, root)
     endif
-    if git_status_jobs->has_key(dir)
-        remove(git_status_jobs, dir)
+    if git_status_jobs->has_key(root)
+        remove(git_status_jobs, root)
     endif
 
     const status = state.exitval == 0
         ? ParseGitStatus(lines)
         : {branch: '', dirty: false}
-    const changed = git_status_cache->get(dir, {}) != status
-    git_status_cache[dir] = status
-    git_status_time[dir] = reltime()
+    const changed = git_status_cache->get(root, {}) != status
+    git_status_cache[root] = status
+    git_status_time[root] = reltime()
 
-    if bufexists(buf)
-        setbufvar(buf, 'git_branch_status', GitStatusText(status))
-    endif
+    # Every buffer in this repository shares the result.
+    for info in getbufinfo({bufloaded: 1})
+        if !info.name->empty() && getbufvar(info.bufnr, '&buftype') == ''
+                && GitRoot(info.name->fnamemodify(':h')) == root
+            setbufvar(info.bufnr, 'git_branch_status', GitStatusText(status))
+        endif
+    endfor
 
     # Only touch the global highlight when the completed repo is the one
-    # on screen; other buffers pick the result up from the cache on
-    # their next BufEnter.
+    # on screen.
     const file = expand('%:p')
     if changed && &buftype == '' && !file->empty()
-            && file->fnamemodify(':h') == dir
+            && GitRoot(file->fnamemodify(':h')) == root
         ShowGitStatus(status)
         execute 'redrawstatus!'
     endif
 enddef
 
-def StartGitStatusJob(dir: string, buf: number): void
-    const gen = git_status_gen->get(dir, 0) + 1
-    git_status_gen[dir] = gen
-    git_status_pending[dir] = []
+def StartGitStatusJob(root: string): void
+    const gen = git_status_gen->get(root, 0) + 1
+    git_status_gen[root] = gen
+    git_status_pending[root] = []
 
     var state: dict<any> = {}
     const job = job_start([
         'git',
         '-C',
-        dir,
+        root,
         '--no-optional-locks',
         'status',
         '--branch',
@@ -561,15 +582,15 @@ def StartGitStatusJob(dir: string, buf: number): void
         '--untracked-files=normal'
     ], {
     out_io: 'pipe', 'err_io': 'out', 'mode': 'nl',
-    out_cb: function('GitStatusOutCb', [dir, gen]),
-    close_cb: function('GitStatusCloseCb', [dir, gen, buf, state]),
-    exit_cb: function('GitStatusExitCb', [dir, gen, buf, state])
+    out_cb: function('GitStatusOutCb', [root, gen]),
+    close_cb: function('GitStatusCloseCb', [root, gen, state]),
+    exit_cb: function('GitStatusExitCb', [root, gen, state])
     })
-    git_status_jobs[dir] = job
+    git_status_jobs[root] = job
 
     if job_status(job) == 'fail'
-        remove(git_status_jobs, dir)
-        remove(git_status_pending, dir)
+        remove(git_status_jobs, root)
+        remove(git_status_pending, root)
     endif
 enddef
 
@@ -583,31 +604,31 @@ def HighlightGitBranchStatus(force: bool = false): void
     if force
         git_status_cache = {}
         git_status_time = {}
-        for dir in keys(git_status_jobs)
-            git_status_gen[dir] = git_status_gen->get(dir, 0) + 1
-            job_stop(git_status_jobs[dir])
-            remove(git_status_jobs, dir)
-            if git_status_pending->has_key(dir)
-                remove(git_status_pending, dir)
+        for root in keys(git_status_jobs)
+            git_status_gen[root] = git_status_gen->get(root, 0) + 1
+            job_stop(git_status_jobs[root])
+            remove(git_status_jobs, root)
+            if git_status_pending->has_key(root)
+                remove(git_status_pending, root)
             endif
         endfor
     endif
 
-    const dir = file->fnamemodify(':h')
-    const status = git_status_cache->get(dir, {})
+    const root = GitRoot(file->fnamemodify(':h'))
+    const status = git_status_cache->get(root, {})
     if status->empty()
         # Cache miss: blank for now, the job callback fills it in.
         b:git_branch_status = ''
     else
         ShowGitStatus(status)
         # An expired entry stays on screen while it is refreshed.
-        if git_status_time[dir]->reltime()->reltimefloat() < git_status_ttl
+        if git_status_time[root]->reltime()->reltimefloat() < git_status_ttl
             return
         endif
     endif
 
-    if !git_status_jobs->has_key(dir)
-        StartGitStatusJob(dir, bufnr())
+    if !git_status_jobs->has_key(root)
+        StartGitStatusJob(root)
     endif
 enddef
 
