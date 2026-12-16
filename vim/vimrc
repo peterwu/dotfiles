@@ -466,7 +466,7 @@ def GetFileSize(): string
         return ''
     endif
 
-    const _1K = 1024
+    const _1K = 1024.0
     const _1M = 1024 * _1K
     const _1G = 1024 * _1M
     const _1T = 1024 * _1G
@@ -805,7 +805,7 @@ g:paqs->add(['tommcdo/vim-lion', {as: 'lion'}])
 g:lion_squeeze_spaces = 1
 
 # llama
-g:paqs->add(['/ggml-org/llama.vim', {as: 'llama'}])
+g:paqs->add(['ggml-org/llama.vim', {as: 'llama'}])
 g:llama_config = {
     endpoint_fim:  'http://127.0.0.1:9931/infill',
     endpoint_inst: 'http://127.0.0.1:9931/v1/chat/completions',
