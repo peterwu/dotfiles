@@ -575,8 +575,14 @@ def GetFileSize(): string
     if file->len() > 0
         bytes = file->getfsize()
     else
-        # it's a buffer
-        bytes = wordcount().bytes
+        # it's a buffer; wordcount() scans it, so cache by changedtick
+        if b:->get('file_size_tick', -1) == b:changedtick
+            bytes = b:file_size_bytes
+        else
+            bytes = wordcount().bytes
+            b:file_size_tick = b:changedtick
+            b:file_size_bytes = bytes
+        endif
     endif
 
     if bytes == 0 || bytes == -1 || bytes == -2
