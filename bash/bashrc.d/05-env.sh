@@ -12,7 +12,7 @@ export XDG_STATE_HOME=$HOME/.local/state
 export EDITOR='vim'
 
 # manpager
-export MANPAGER='vim +MANPAGER +"set showtabline=0" --not-a-term -'
+export MANPAGER='vim +MANPAGER --not-a-term -'
 
 # less
 export LESSHISTFILE=-

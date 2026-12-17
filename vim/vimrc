@@ -411,6 +411,7 @@ augroup END
 augroup use_as_man_pager | autocmd!
     autocmd FileType man ++once {
         setlocal laststatus=0
+        setlocal showtabline=0
         setlocal textwidth=0
 
         clearmatches()
