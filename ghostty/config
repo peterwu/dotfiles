@@ -9,6 +9,9 @@ font-style-bold-italic = Bold Italic
 font-thicken = true
 font-thicken-strength = 83
 
+# bell
+bell-features = system
+
 # cursor
 cursor-invert-fg-bg     = true
 cursor-style            = block
@@ -18,6 +21,9 @@ mouse-hide-while-typing = true
 # clipboard
 clipboard-read  = allow
 clipboard-write = allow
+
+# shaders
+custom-shader = ./shaders/cursor_warp.glsl
 
 # window controls
 confirm-close-surface    = true
