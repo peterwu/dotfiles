@@ -52,12 +52,13 @@ mkdir($'{$VIM_HOME}/view', 'p', 0o700)
 set autoindent
 set autoread
 set complete-=i
+set completeopt=menu,menuone,noinsert,noselect
 set cursorline
 set directory=$VIM_HOME/swap//
 set encoding=utf-8
 set expandtab
 set fileformats=unix,dos,mac
-set formatoptions=tcqj
+set formatoptions=tcqjro
 set hidden
 set history=1000
 set hlsearch
@@ -72,7 +73,7 @@ set noshowmode
 set notitle
 set number
 set packpath^=$VIM_HOME
-set path=.,,**
+set path=.,**
 set pumheight=7
 set relativenumber
 set scrolloff=1
@@ -90,6 +91,7 @@ set smarttab
 set smoothscroll
 set softtabstop=0
 set splitbelow
+set splitkeep=screen
 set splitright
 set switchbuf=uselast
 set tabstop=8
@@ -103,7 +105,7 @@ set undofile
 set updatetime=499
 set viewdir=$VIM_HOME/view
 set viewoptions=cursor,folds
-set viminfo=%,<800,'10,/50,:100,h,f0
+set viminfo=%,<800,'0,/50,:100,h,f0
 set viminfofile=$VIM_HOME/viminfo
 set virtualedit=block
 set wildoptions=pum,tagfile
@@ -360,7 +362,7 @@ augroup no_trailing_whitespaces | autocmd!
         if &buftype == '' && !&binary
                 && index(['markdown', 'diff'], &filetype) == -1
             const view = winsaveview()
-            :keeppatterns :%s/\s\+$//e
+            keeppatterns :%s/\s\+$//e
             winrestview(view)
         endif
     }
