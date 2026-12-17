@@ -53,7 +53,7 @@ set autoindent
 set autoread
 set complete-=i
 set cursorline
-set directory=$VIM_HOME/swap
+set directory=$VIM_HOME/swap//
 set encoding=utf-8
 set expandtab
 set fileformats=unix,dos,mac
