@@ -392,6 +392,7 @@ enddef
 
 augroup show_color_column_per_line | autocmd!
     autocmd FileType,BufWinEnter,WinEnter * UpdateColorColumn()
+    autocmd OptionSet textwidth UpdateColorColumn()
 augroup END
 
 augroup show_listchars_when_insert | autocmd!
