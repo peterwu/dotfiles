@@ -243,6 +243,9 @@ def ExpandGrepToken(token: string): string
 enddef
 
 def Grep(args: string): string
+    if &grepprg !~# '\$\*'
+        throw $'Grep: &grepprg has no $* placeholder: {&grepprg}'
+    endif
     # Expand standalone tokens only; leave the rest as typed.
     const expanded = args->substitute(
         '\(^\|\s\)\zs\(##\|\(%\|#\d*\|<cword>\|<cWORD>\|<cfile>\)\(:[p8~.htreS]\)*'
@@ -250,12 +253,29 @@ def Grep(args: string): string
         (m) => ExpandGrepToken(m[0]), 'g')
     # A function replacement keeps & and \ literal.
     const cmd = &grepprg->substitute('\$\*', (_) => expanded, '')
-    return system(cmd)
+    # Merge stderr so grep errors show up in the quickfix list
+    # instead of scrolling past on the terminal.
+    return system(cmd .. ' 2>&1')
+enddef
+
+def GrepCmd(args: string, use_loc: bool): void
+    try
+        const result = Grep(args)
+        if use_loc
+            lgetexpr result
+        else
+            cgetexpr result
+        endif
+    catch
+        echohl ErrorMsg
+        echomsg v:exception
+        echohl None
+    endtry
 enddef
 
 # instant grep + quickfix
-command! -nargs=+ -complete=file_in_path Grep  cgetexpr Grep(<q-args>)
-command! -nargs=+ -complete=file_in_path LGrep lgetexpr Grep(<q-args>)
+command! -nargs=+ -complete=file_in_path Grep  call GrepCmd(<q-args>, false)
+command! -nargs=+ -complete=file_in_path LGrep call GrepCmd(<q-args>, true)
 
 # force saving files that otherwise require sudoedit
 command! -nargs=0 SudoWrite {
