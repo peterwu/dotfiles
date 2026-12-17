@@ -1219,13 +1219,13 @@ g:rainbow_conf = {
 g:paqs->add(['justinmk/vim-sneak', {as: 'sneak'}])
 g:sneak#label = 1
 
-nnoremap s <Plug>Sneak_s
-nnoremap S <Plug>Sneak_S
+map s <Plug>Sneak_s
+map S <Plug>Sneak_S
 
-nnoremap f <Plug>Sneak_f
-nnoremap F <Plug>Sneak_F
-nnoremap t <Plug>Sneak_t
-nnoremap T <Plug>Sneak_T
+map f <Plug>Sneak_f
+map F <Plug>Sneak_F
+map t <Plug>Sneak_t
+map T <Plug>Sneak_T
 
 # clean/update plugins
 nnoremap <silent> <Leader>Qc <Cmd>PaqClean<CR>
