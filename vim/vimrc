@@ -285,8 +285,16 @@ command! -nargs=0 SudoWrite {
 # autos {{{
 
 augroup auto_save_folds | autocmd!
-    autocmd BufWinLeave,BufLeave,BufWritePost ?* ++nested silent! mkview!
-    autocmd BufWinEnter ?* silent! loadview
+    autocmd BufWinLeave,BufWritePost ?* ++nested {
+        if &buftype == ''
+            silent! mkview!
+        endif
+    }
+    autocmd BufWinEnter ?* {
+        if &buftype == ''
+            silent! loadview
+        endif
+    }
 augroup END
 
 g:markdown_folding = 1
