@@ -263,20 +263,17 @@ command! -nargs=0 SudoWrite {
 
     if file->empty() || !&buftype->empty()
         echoerr 'Not a regular file'
-        return
-    endif
-
-    execute $'silent write !sudo tee -- {file->shellescape(true)} > /dev/null'
-
-    if v:shell_error == 0
-        const view = winsaveview()
-        silent edit!
-        winrestview(view)
-        redraw!
-        echo $'{file} saved!'
     else
-        redraw!
-        echoerr $'SudoWrite: Failed to save {file} (exit code {v:shell_error})'
+        execute $'silent write !sudo tee -- {file->shellescape(true)} > /dev/null'
+
+        if v:shell_error == 0
+            setlocal nomodified
+            redraw!
+            echo $'{file} saved!'
+        else
+            redraw!
+            echoerr $'SudoWrite: Failed to save {file} (exit code {v:shell_error})'
+        endif
     endif
 }
 
