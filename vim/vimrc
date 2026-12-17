@@ -503,7 +503,7 @@ def ParseGitStatus(lines: list<string>): dict<any>
 enddef
 
 # The nearest ancestor holding .git (a file in worktrees and submodules),
-# or dir itself if there is none.
+# or '' if there is none.
 def GitRoot(dir: string): string
     var path = dir
     while true
@@ -517,7 +517,7 @@ def GitRoot(dir: string): string
         endif
         path = parent
     endwhile
-    return dir
+    return ''
 enddef
 
 # Symlinks are followed, so a linked file reports its target's repository.
@@ -649,6 +649,11 @@ def HighlightGitBranchStatus(force: bool = false): void
     endif
 
     const root = FileGitRoot(file)
+    if root->empty()
+        # Not in a repository: no job to run, nothing to cache.
+        b:git_branch_status = ''
+        return
+    endif
     const status = git_status_cache->get(root, {})
     if status->empty()
         # Cache miss: blank for now, the job callback fills it in.
@@ -985,7 +990,8 @@ if executable('fzf')
         const dir = path->empty() || !&buftype->empty()
             ? getcwd()
             : path->fnamemodify(':h')
-        const git = $'git -C {GitRoot(dir)->shellescape()}'
+        const root = GitRoot(dir)
+        const git = $'git -C {(root->empty() ? dir : root)->shellescape()}'
         var source = $'{git} log --oneline --color=always'
 
         if !file->empty() && file->filereadable()
