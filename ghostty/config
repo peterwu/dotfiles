@@ -43,36 +43,7 @@ focus-follows-mouse        = true
 link-url                   = true
 
 # Modus-Operandi Colors
-background           = #ffffff
-foreground           = #000000
-selection-background = #bcbcbc
-selection-foreground = #000000
-cursor-color         = #000000
-
-# black
-palette = 0=#000000
-palette = 8=#595959
-# red
-palette = 1=#a60000
-palette = 9=#972500
-# green
-palette = 2=#005e00
-palette = 10=#315b00
-# yellow
-palette = 3=#813e00
-palette = 11=#70480f
-# blue
-palette = 4=#0031a9
-palette = 12=#2544bb
-# magenta
-palette = 5=#721045
-palette = 13=#5317ac
-# cyan
-palette = 6=#005e8b
-palette = 14=#005a5f
-# white
-palette = 7=#bfbfbf
-palette = 15=#ffffff
+theme = Modus Operandi
 
 # platform specific configuration
 config-file = ?linux-config
