@@ -46,5 +46,5 @@ link-url                   = true
 theme = Modus Operandi
 
 # platform specific configuration
-config-file = ?linux-config
-config-file = ?macos-config
+config-file = ?linux.conf
+config-file = ?macos.conf
