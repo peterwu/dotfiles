@@ -23,7 +23,7 @@ clipboard-read  = allow
 clipboard-write = allow
 
 # shaders
-custom-shader = ./shaders/cursor_warp.glsl
+custom-shader = ./shaders/lantern_cursor.glsl
 
 # window controls
 confirm-close-surface    = true
