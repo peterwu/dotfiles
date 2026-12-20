@@ -1280,7 +1280,7 @@ command! -nargs=0 PaqUpdate {
 # color scheme {{{
 
 set background=light
-colorscheme wildcharm
+colorscheme modus
 
 # }}}
 

@@ -13,7 +13,6 @@ font-thicken-strength = 83
 bell-features = system
 
 # cursor
-cursor-invert-fg-bg     = true
 cursor-style            = block
 cursor-style-blink      = false
 mouse-hide-while-typing = true
@@ -23,7 +22,7 @@ clipboard-read  = allow
 clipboard-write = allow
 
 # shaders
-custom-shader = ./shaders/lantern_cursor.glsl
+custom-shader = ./shaders/rounded_warp_cursor.glsl
 
 # window controls
 confirm-close-surface    = true
