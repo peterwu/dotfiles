@@ -842,6 +842,7 @@ augroup END
 # netrw
 g:netrw_banner       = 0
 g:netrw_browse_split = 4
+g:netrw_clipboard    = 0
 g:netrw_dirhistmax   = 0
 g:netrw_keepdir      = 1
 g:netrw_list_hide    = '\(^\|\s\s\)\zs\.\S\+'
