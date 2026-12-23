@@ -53,6 +53,8 @@ set autoindent
 set autoread
 set complete-=i
 set completeopt=menu,menuone,noinsert,noselect
+set concealcursor=nc
+set conceallevel=2
 set cursorline
 set directory=$VIM_HOME/swap//
 set encoding=utf-8
