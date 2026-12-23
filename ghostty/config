@@ -1,14 +1,11 @@
 # font
-font-family  = SF Mono
+font-family  = Rec Mono Custom
 font-feature = -calt, -liga, -dlig
 
 font-style             = Regular
 font-style-bold        = Bold
 font-style-italic      = Regular Italic
 font-style-bold-italic = Bold Italic
-
-font-thicken          = true
-font-thicken-strength = 83
 
 # bell
 bell-features = system
