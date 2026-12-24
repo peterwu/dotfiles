@@ -22,6 +22,9 @@ export GOBIN=$HOME/.local/bin
 export GOMODCACHE=$XDG_CACHE_HOME/go/mod
 export GOPATH=$XDG_DATA_HOME/go
 
+# python
+export PYTHON_HISTORY=/dev/null
+
 # readline
 export INPUTRC=$HOME/.config/readline/inputrc
 
