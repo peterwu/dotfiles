@@ -852,7 +852,19 @@ g:netrw_liststyle    = 3
 g:netrw_winsize      = 29
 
 augroup vinegarize_netrw | autocmd!
+    autocmd WinNew * {
+        # A new split opened from a netrw window (o/v) initially shows the
+        # netrw buffer; don't pin that new window.
+        if &filetype ==# 'netrw'
+            w:netrw_no_winfixbuf = true
+        endif
+    }
+
     autocmd filetype netrw {
+        if !exists('w:netrw_no_winfixbuf')
+            setlocal winfixbuf
+        endif
+
         nnoremap <buffer> <silent> ^ <Plug>NetrwBrowseUpDir()
         nnoremap <buffer> <silent> - k
         nnoremap <buffer> <silent> ~ <Cmd>execute 'Ntree' expand('~/')<CR>
