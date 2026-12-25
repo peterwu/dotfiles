@@ -1,0 +1,1171 @@
+#!/usr/bin/env python3
+"""llamactl - control the local llama.cpp router service and preset.
+
+Standard library only. Subcommands:
+
+  service init                        install the router as a user service
+                                      (macOS LaunchAgent or Linux systemd)
+  service start|stop|restart|status   control that service
+  model add <org/repo[:quant]>        download + detect parameters + append
+                                      a section to models.ini
+  model list                          list preset models and router status
+  model remove <model-name-or-id>     remove a section from the preset
+  model load|unload <model-name-or-id>
+                                      load/unload a model in the running router
+
+See README.md in this directory for details.
+"""
+
+import argparse
+import json
+import os
+import plistlib
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 9931
+DEFAULT_MODELS_MAX = 0
+DEFAULT_MEMORY_MARGIN = 1024  # MiB
+DEFAULT_FIT_TARGET = 1024  # MiB
+DEFAULT_SLEEP_IDLE = 300  # seconds
+DEFAULT_PRESET = Path.home() / ".config" / "llama" / "models.ini"
+CTX_TIERS = [4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576]
+DEFAULT_CTX_CAP = 32768
+OS_FLOOR_MIB = 4096
+SIDECAR_PREFIXES = ("mmproj", "mtp-", "dflash-", "eagle3-")
+AGENT_LABEL = "local.llamactl.router"
+AGENT_PLIST = Path.home() / "Library" / "LaunchAgents" / f"{AGENT_LABEL}.plist"
+AGENT_LOG = Path.home() / "Library" / "Logs" / "llamactl" / "router.log"
+UNIT_NAME = "llamactl-router.service"
+UNIT_PATH = (Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+             / "systemd" / "user" / UNIT_NAME)
+START_TIMEOUT = 30  # seconds to wait for /health
+# These would make `llama serve` load one model instead of running the router.
+MODEL_ENV_VARS = {"LLAMA_ARG_MODEL", "LLAMA_ARG_MODEL_URL",
+                  "LLAMA_ARG_HF_REPO", "LLAMA_ARG_DOCKER_REPO"}
+
+
+def die(msg):
+    print(f"error: {msg}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+# ---------------------------------------------------------------------------
+# Small helpers
+# ---------------------------------------------------------------------------
+
+def run(cmd, capture=False, timeout=None):
+    """Run a command; inherit stdio unless capture=True. Returns CompletedProcess."""
+    return subprocess.run(cmd, capture_output=capture, text=capture,
+                          timeout=timeout, check=False)
+
+
+def http_json(method, url, timeout=5):
+    req = urllib.request.Request(url, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", "replace"))
+
+
+def router_url(host, port, path):
+    return f"http://{host}:{port}{path}"
+
+
+def router_healthy(host, port):
+    try:
+        return http_json("GET", router_url(host, port, "/health"),
+                         timeout=3).get("status") == "ok"
+    except Exception:
+        return False
+
+
+def reload_router(host, port):
+    """Ask a running router to re-read the preset file."""
+    if not router_healthy(host, port):
+        print(f"note: no router answering on {host}:{port}; "
+              "preset applies on next service start")
+        return False
+    try:
+        http_json("GET", router_url(host, port, "/models?reload=1"), timeout=15)
+        print("router reloaded preset (GET /models?reload=1)")
+        return True
+    except Exception as exc:  # noqa: BLE001 - report and move on
+        print(f"warning: preset reload failed ({exc}); "
+              "run `llamactl service restart` to apply", file=sys.stderr)
+        return False
+
+
+# ---------------------------------------------------------------------------
+# service command
+# ---------------------------------------------------------------------------
+
+def add_service_start_options(p):
+    p.add_argument("--host", default=DEFAULT_HOST)
+    p.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p.add_argument("--preset", default=str(DEFAULT_PRESET),
+                   help=f"models preset file (default: {DEFAULT_PRESET})")
+    p.add_argument("--models-max", type=int, default=DEFAULT_MODELS_MAX,
+                   help="max loaded models, 0 = unlimited (default: 0)")
+    p.add_argument("--models-memory-margin", type=int,
+                   default=DEFAULT_MEMORY_MARGIN, help="MiB kept free (default: 1024)")
+    p.add_argument("--fit-target", type=int, default=DEFAULT_FIT_TARGET,
+                   help="MiB margin for --fit per device (default: 1024)")
+    p.add_argument("--sleep-idle-seconds", type=int, default=DEFAULT_SLEEP_IDLE)
+    p.add_argument("--spec-default", dest="spec_default", action="store_true",
+                   default=True)
+    p.add_argument("--no-spec-default", dest="spec_default", action="store_false")
+
+
+def launchd_domain():
+    return f"gui/{os.getuid()}"
+
+
+def launchd_target():
+    return f"{launchd_domain()}/{AGENT_LABEL}"
+
+
+def launchctl(*args):
+    return run(["launchctl", *args], capture=True)
+
+
+def agent_loaded():
+    return launchctl("print", launchd_target()).returncode == 0
+
+
+def connect_host(host):
+    """A wildcard bind address is reached through loopback."""
+    return {"0.0.0.0": "127.0.0.1", "::": "[::1]"}.get(host, host)
+
+
+def port_in_use(host, port):
+    try:
+        addr = connect_host(host).strip("[]")
+        with socket.create_connection((addr, port), timeout=1):
+            return True
+    except OSError:
+        return False
+
+
+def agent_address():
+    """(host, port) from the installed service file, else the defaults."""
+    try:
+        if sys.platform == "darwin":
+            with AGENT_PLIST.open("rb") as f:
+                args = plistlib.load(f)["ProgramArguments"]
+        else:
+            exec_line = re.search(r"^ExecStart=(.*)$", UNIT_PATH.read_text(),
+                                  re.MULTILINE)
+            args = re.findall(r'"((?:[^"\\]|\\.)*)"',
+                              exec_line.group(1) if exec_line else "")
+        return (args[args.index("--host") + 1],
+                int(args[args.index("--port") + 1]))
+    except (OSError, KeyError, ValueError, IndexError,
+            plistlib.InvalidFileException):
+        return DEFAULT_HOST, DEFAULT_PORT
+
+
+def router_target(ns):
+    """Host/port for commands that talk to the router."""
+    saved_host, saved_port = agent_address()
+    return (connect_host(ns.host or saved_host),
+            ns.port or saved_port)
+
+
+def stop_legacy_service():
+    """Stop a daemon left over from `llama service start`, if there is one."""
+    if shutil.which("llama"):
+        run(["llama", "service", "stop"], capture=True)
+
+
+def unload_agent():
+    if not agent_loaded():
+        return
+    proc = launchctl("unload", str(AGENT_PLIST))
+    # unload can return before the job is gone, and can exit 0 on failure.
+    for _ in range(60):
+        if not agent_loaded():
+            return
+        time.sleep(0.5)
+    die(f"could not unload {AGENT_LABEL}: {proc.stderr.strip()}")
+
+
+def load_agent():
+    proc = launchctl("load", str(AGENT_PLIST))
+    # load can exit 0 on failure, so check that the job is really there.
+    if proc.returncode != 0 or not agent_loaded():
+        die(f"launchctl load failed: {proc.stderr.strip()}\n"
+            "  (a LaunchAgent needs a logged-in desktop session)")
+
+
+def log_hint():
+    if sys.platform == "darwin":
+        return str(AGENT_LOG)
+    return f"journalctl --user -u {UNIT_NAME}"
+
+
+def wait_healthy(host, port):
+    deadline = time.monotonic() + START_TIMEOUT
+    while time.monotonic() < deadline:
+        if router_healthy(connect_host(host), port):
+            print(f"router running on http://{connect_host(host)}:{port}\n"
+                  f"log: {log_hint()}")
+            return 0
+        time.sleep(0.5)
+    print(f"error: router not healthy after {START_TIMEOUT}s; "
+          f"see {log_hint()}", file=sys.stderr)
+    return 1
+
+
+def router_env():
+    return {k: v for k, v in os.environ.items()
+            if k.startswith(("LLAMA_", "HF_")) and k not in MODEL_ENV_VARS}
+
+
+def write_private(path, data):
+    """Write 0600: the environment may hold HF_TOKEN or LLAMA_API_KEY."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        os.fchmod(f.fileno(), 0o600)
+        f.write(data)
+
+
+def write_plist(args):
+    env = router_env()
+    agent = {
+        "Label": AGENT_LABEL,
+        "ProgramArguments": args,
+        "WorkingDirectory": str(Path.home()),
+        # Manual start only. No KeepAlive: its SuccessfulExit form would
+        # run the job at load regardless of RunAtLoad.
+        "RunAtLoad": False,
+        "ProcessType": "Interactive",  # no background throttling
+        "StandardOutPath": str(AGENT_LOG),
+        "StandardErrorPath": str(AGENT_LOG),
+    }
+    if env:
+        agent["EnvironmentVariables"] = env
+    AGENT_LOG.parent.mkdir(parents=True, exist_ok=True)
+    write_private(AGENT_PLIST, plistlib.dumps(agent))
+
+
+def router_args(ns):
+    llama = shutil.which("llama")
+    if not llama:
+        die("`llama` not found on PATH")
+    args = [
+        os.path.abspath(llama), "serve",
+        "--host", ns.host,
+        "--port", str(ns.port),
+        # launchd does not share the shell's cwd, so make the path absolute.
+        "--models-preset", os.path.abspath(Path(ns.preset).expanduser()),
+        "--models-max", str(ns.models_max),
+        "--models-memory-margin", str(ns.models_memory_margin),
+        "--fit-target", str(ns.fit_target),
+        "--sleep-idle-seconds", str(ns.sleep_idle_seconds),
+    ]
+    if ns.spec_default:
+        args.append("--spec-default")
+
+    return args
+
+
+def launchd_init(args):
+    unload_agent()  # stops a running router so launchd re-reads the plist
+    write_plist(args)
+    load_agent()
+    print(f"installed {AGENT_PLIST}\n"
+          "start the router with: llamactl service start")
+    return 0
+
+
+def require_agent():
+    if not AGENT_PLIST.is_file():
+        die("LaunchAgent not installed; run `llamactl service init` first")
+
+
+def agent_running():
+    proc = launchctl("print", launchd_target())
+    return proc.returncode == 0 and bool(
+        re.search(r"^\tstate = running$", proc.stdout, re.MULTILINE))
+
+
+def launchd_start():
+    require_agent()
+    host, port = agent_address()
+    if not agent_running():
+        stop_legacy_service()
+        for _ in range(20):
+            if not port_in_use(host, port):
+                break
+            time.sleep(0.5)
+        else:
+            die(f"port {port} is already in use "
+                f"(check with `lsof -i :{port}`)")
+        if not agent_loaded():
+            load_agent()
+        proc = launchctl("kickstart", launchd_target())
+        if proc.returncode != 0:
+            die(f"launchctl kickstart failed: {proc.stderr.strip()}")
+    return wait_healthy(host, port)
+
+
+def launchd_service(ns):
+    action = ns.action
+    if action == "init":
+        return launchd_init(router_args(ns))
+    if action == "start":
+        return launchd_start()
+    if action == "stop":
+        stop_legacy_service()
+        unload_agent()
+        print("router stopped")
+        return 0
+    if action == "restart":
+        # Reuses the arguments saved in the plist (preset path included).
+        require_agent()
+        if not agent_loaded():
+            load_agent()
+        proc = launchctl("kickstart", "-k", launchd_target())
+        if proc.returncode != 0:
+            die(f"launchctl kickstart failed: {proc.stderr.strip()}")
+        return wait_healthy(*agent_address())
+    # status
+    proc = launchctl("print", launchd_target())
+    if proc.returncode == 0:
+        print(f"LaunchAgent {AGENT_LABEL}: loaded")
+        for line in proc.stdout.splitlines():
+            if re.match(r"^\t(state|pid|last exit code) = ", line):
+                print(f"  {line.strip()}")
+    else:
+        print(f"LaunchAgent {AGENT_LABEL}: not loaded")
+    return proc.returncode
+
+
+# --- Linux: systemd user service ---
+
+def systemctl(*args):
+    proc = run(["systemctl", "--user", *args], capture=True)
+    if proc.returncode != 0:
+        die(f"systemctl --user {' '.join(args)} failed: {proc.stderr.strip()}")
+    return proc
+
+
+def unit_quote(value):
+    """Quote a value for a unit file; % would otherwise be a specifier."""
+    value = (value.replace("\\", "\\\\").replace('"', '\\"')
+             .replace("\n", "\\n").replace("%", "%%"))
+    return f'"{value}"'
+
+
+def build_unit(args):
+    # ExecStart also expands $VAR, so a literal $ is doubled there only.
+    command = " ".join(unit_quote(a).replace("$", "$$") for a in args)
+    env = "".join(f"Environment={unit_quote(f'{k}={v}')}\n"
+                  for k, v in router_env().items())
+    return ("[Unit]\n"
+            "Description=llama.cpp router (managed by llamactl)\n\n"
+            "[Service]\n"
+            f"ExecStart={command}\n"
+            f"{env}"
+            "WorkingDirectory=%h\n"
+            "Restart=on-failure\n"
+            "RestartSec=2\n\n"
+            # Only used by `systemctl --user enable`; init does not enable.
+            "[Install]\n"
+            "WantedBy=default.target\n")
+
+
+def unit_active():
+    return run(["systemctl", "--user", "is-active", "--quiet", UNIT_NAME],
+               capture=True).returncode == 0
+
+
+def linger_hint():
+    if not shutil.which("loginctl"):
+        return
+    proc = run(["loginctl", "show-user", str(os.getuid()),
+                "--property=Linger", "--value"], capture=True)
+    if proc.stdout.strip() != "yes":
+        print("note: systemd stops user services when your last session ends "
+              "(e.g. SSH logout).\n      To keep the router running, run once: "
+              "loginctl enable-linger")
+
+
+def systemd_service(ns):
+    action = ns.action
+    if action == "init":
+        args = router_args(ns)
+        if UNIT_PATH.is_file():
+            systemctl("stop", UNIT_NAME)
+        write_private(UNIT_PATH, build_unit(args).encode())
+        systemctl("daemon-reload")
+        print(f"installed {UNIT_PATH}\n"
+              "start the router with: llamactl service start")
+        linger_hint()
+        return 0
+    if action == "status":
+        if not UNIT_PATH.is_file():
+            print(f"{UNIT_NAME}: not installed")
+            return 1
+        active = unit_active()
+        print(f"{UNIT_NAME}: {'active' if active else 'not active'}")
+        return 0 if active else 3
+    if action == "stop":
+        stop_legacy_service()
+        if UNIT_PATH.is_file():
+            systemctl("stop", UNIT_NAME)
+        print("router stopped")
+        return 0
+    if not UNIT_PATH.is_file():
+        die("systemd service not installed; run `llamactl service init` first")
+    host, port = agent_address()
+    if action == "start" and not unit_active():
+        stop_legacy_service()
+        if port_in_use(host, port):
+            die(f"port {port} is already in use")
+    # Clear a "failed" state so the start limit does not block a new attempt.
+    run(["systemctl", "--user", "reset-failed", UNIT_NAME], capture=True)
+    systemctl(action, UNIT_NAME)  # start or restart
+    return wait_healthy(host, port)
+
+
+def print_models(ns):
+    host, port = router_target(ns)
+    if not router_healthy(host, port):
+        print(f"\nno router answering on http://{host}:{port}")
+        return
+    try:
+        data = http_json("GET", router_url(host, port, "/v1/models"), timeout=5)
+        print(f"\nhttp://{host}:{port} models:")
+        for m in data.get("data", []):
+            status = (m.get("status") or {}).get("value", "?")
+            print(f"  {m.get('id')}  [{status}]")
+    except Exception as exc:  # noqa: BLE001
+        print(f"warning: could not list models ({exc})", file=sys.stderr)
+
+
+def cmd_service(ns):
+    if sys.platform == "darwin":
+        backend, tool = launchd_service, "launchctl"
+    elif sys.platform.startswith("linux"):
+        backend, tool = systemd_service, "systemctl"
+    else:
+        die(f"service commands support macOS and Linux, not {sys.platform}")
+    if not shutil.which(tool):
+        die(f"`{tool}` not found on PATH")
+    rc = backend(ns)
+    if ns.action == "status":
+        print_models(ns)
+    return rc
+
+
+# ---------------------------------------------------------------------------
+# GGUF header parsing (stdlib only)
+# ---------------------------------------------------------------------------
+
+_TYPE_FMT = {0: ("B", 1), 1: ("b", 1), 2: ("H", 2), 3: ("h", 2),
+             4: ("I", 4), 5: ("i", 4), 6: ("f", 4), 7: ("?", 1),
+             10: ("Q", 8), 11: ("q", 8), 12: ("d", 8)}
+
+
+class GGUFReader:
+    def __init__(self, path):
+        self.f = open(path, "rb")
+        magic = self.f.read(4)
+        if magic != b"GGUF":
+            die(f"{path}: not a GGUF file")
+        (self.version,) = struct.unpack("<I", self.f.read(4))
+        if self.version == 3:
+            (self.tensor_count,) = struct.unpack("<Q", self.f.read(8))
+            (self.kv_count,) = struct.unpack("<Q", self.f.read(8))
+        elif self.version == 2:
+            (self.tensor_count,) = struct.unpack("<I", self.f.read(4))
+            (self.kv_count,) = struct.unpack("<I", self.f.read(4))
+        else:
+            die(f"{path}: unsupported GGUF version {self.version}")
+
+    def _read_string(self):
+        if self.version == 3:
+            (n,) = struct.unpack("<Q", self.f.read(8))
+        else:
+            (n,) = struct.unpack("<I", self.f.read(4))
+        return self.f.read(n).decode("utf-8", "replace")
+
+    def _skip_string(self):
+        if self.version == 3:
+            (n,) = struct.unpack("<Q", self.f.read(8))
+        else:
+            (n,) = struct.unpack("<I", self.f.read(4))
+        self.f.seek(n, os.SEEK_CUR)
+
+    def _read_value(self, vtype, store):
+        if vtype == 8:  # STRING
+            return self._read_string() if store else self._skip_string()
+        if vtype == 9:  # ARRAY
+            (etype,) = struct.unpack("<I", self.f.read(4))
+            if self.version == 3:
+                (count,) = struct.unpack("<Q", self.f.read(8))
+            else:
+                (count,) = struct.unpack("<I", self.f.read(4))
+            if store:
+                return [self._read_value(etype, True) for _ in range(count)]
+            if etype == 8:
+                for _ in range(count):
+                    self._skip_string()
+            elif etype in _TYPE_FMT:
+                self.f.seek(count * _TYPE_FMT[etype][1], os.SEEK_CUR)
+            elif etype == 9:
+                for _ in range(count):
+                    self._read_value(etype, False)
+            return None
+        fmt, size = _TYPE_FMT[vtype]
+        if store:
+            return struct.unpack("<" + fmt, self.f.read(size))[0]
+        self.f.seek(size, os.SEEK_CUR)
+        return None
+
+    def metadata(self):
+        """Return (scalar_metadata_dict, all_keys_list). Arrays are skipped."""
+        meta, keys = {}, []
+        try:
+            for _ in range(self.kv_count):
+                key = self._read_string()
+                keys.append(key)
+                (vtype,) = struct.unpack("<I", self.f.read(4))
+                # Only scalar values are stored; arrays (e.g. tokenizer
+                # vocab) are skipped so huge files stay cheap to scan.
+                value = self._read_value(vtype, store=(vtype != 9))
+                if vtype != 9:
+                    meta[key] = value
+        finally:
+            self.f.close()
+        return meta, keys
+
+
+def read_gguf_metadata(path):
+    meta, keys = GGUFReader(path).metadata()
+    arch = meta.get("general.architecture")
+    native_ctx = None
+    if arch:
+        native_ctx = meta.get(f"{arch}.context_length")
+    if native_ctx is None:
+        for k, v in meta.items():
+            if k.endswith(".context_length") and isinstance(v, int):
+                native_ctx = v
+                break
+    embedded_draft = any(("mtp" in k.lower() or "nextn" in k.lower())
+                         for k in keys)
+    return {
+        "arch": arch,
+        "native_ctx": native_ctx,
+        "name": meta.get("general.name"),
+        "embedded_draft": embedded_draft,
+        "meta": meta,
+    }
+
+
+# ---------------------------------------------------------------------------
+# HF cache / download
+# ---------------------------------------------------------------------------
+
+def hf_cache_dir():
+    env = os.environ.get("HF_HUB_CACHE")
+    if env:
+        return Path(env).expanduser()
+    return Path.home() / ".cache" / "huggingface" / "hub"
+
+
+def hf_siblings(repo):
+    url = f"https://huggingface.co/api/models/{repo}"
+    try:
+        with urllib.request.urlopen(url, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        return [s.get("rfilename", "") for s in data.get("siblings", [])]
+    except Exception as exc:  # noqa: BLE001
+        print(f"note: could not query HF for {repo} ({exc}); "
+              "skipping sidecar download flags")
+        return []
+
+
+def download_model(repo, quant, siblings):
+    repo_id = f"{repo}:{quant}" if quant else repo
+    cmd = ["llama", "download", "-hf", repo_id]
+    names = [n.lower() for n in siblings]
+    if any(n.startswith("mtp-") for n in names):
+        cmd.append("--mtp")
+    if any(n.startswith("dflash-") for n in names):
+        cmd.append("--dflash")
+    # mmproj downloads automatically with -hf (unless --no-mmproj).
+    print("running:", " ".join(cmd))
+    rc = run(cmd).returncode
+    if rc != 0:
+        die(f"llama download failed with exit code {rc}")
+
+
+def _quant_of(filename):
+    stem = filename[:-5] if filename.lower().endswith(".gguf") else filename
+    stem = re.sub(r"-\d{5}-of-\d{5}$", "", stem)
+    m = re.search(r"[-_]([A-Za-z]{1,3}\d[0-9A-Za-z_]*)$", stem)
+    return m.group(1).upper() if m else None
+
+
+def _norm_tag(tag):
+    return re.sub(r"[-_]", "", tag).upper()
+
+
+def find_snapshot_files(repo, quant):
+    """Locate main GGUF + sidecars for repo in the HF cache."""
+    repo_dir = hf_cache_dir() / ("models--" + repo.replace("/", "--"))
+    snapshots = repo_dir / "snapshots"
+    if not snapshots.is_dir():
+        die(f"no HF cache entry for {repo} (looked in {repo_dir})")
+    snap_dirs = sorted((p for p in snapshots.iterdir() if p.is_dir()),
+                       key=lambda p: p.stat().st_mtime, reverse=True)
+    for snap in snap_dirs:
+        files = sorted(p.name for p in snap.iterdir() if p.is_file())
+        ggufs = [f for f in files if f.lower().endswith(".gguf")]
+        mains = [f for f in ggufs
+                 if not f.lower().startswith(SIDECAR_PREFIXES)]
+        if not mains:
+            continue
+        if quant:
+            want = _norm_tag(quant)
+            mains = [f for f in mains
+                     if _quant_of(f) and _norm_tag(_quant_of(f)) == want]
+            if not mains:
+                continue
+        elif len({_quant_of(f) for f in mains}) > 1:
+            die(f"multiple quantizations cached for {repo}; "
+                "specify one as {org}/{repo}:{{QUANT}}")
+        main_name = sorted(mains)[0]
+        return {
+            "snapshot": snap,
+            "main": snap / main_name,
+            "tag": _quant_of(main_name),
+            "mmproj": next((snap / f for f in ggufs
+                            if f.lower().startswith("mmproj")), None),
+            "dflash": next((snap / f for f in ggufs
+                            if f.lower().startswith("dflash-")), None),
+            "mtp": next((snap / f for f in ggufs
+                        if f.lower().startswith("mtp-")), None),
+        }
+    die(f"no cached GGUF for {repo}" + (f":{quant}" if quant else "")
+        + " — download it first (drop --skip-download)")
+
+
+# ---------------------------------------------------------------------------
+# Memory probing and tier selection (mirrors Llama.app's MemProfile)
+# ---------------------------------------------------------------------------
+
+def probe_fit_mib(model_path, ctx):
+    """Total MiB estimated by `llama fit-params` at a given ctx, all devices."""
+    proc = subprocess.run(
+        ["llama", "fit-params", "-m", str(model_path), "-c", str(ctx),
+         "-fitp", "on"],
+        capture_output=True, text=True, timeout=180, check=False)
+    total = 0
+    found = False
+    for line in proc.stdout.splitlines():
+        m = re.match(r"^(\S+)\s+(\d+)\s+(\d+)\s+(\d+)\s*$", line.strip())
+        if m:
+            found = True
+            total += int(m.group(2)) + int(m.group(3)) + int(m.group(4))
+    if not found:
+        die(f"fit-params probe failed for {model_path} at ctx={ctx}:\n"
+            f"{proc.stdout[-500:]}\n{proc.stderr[-500:]}")
+    return total
+
+
+def affine_memory(main_path, native_ctx):
+    """Two-point affine fit: returns (resident_mib, mib_per_1k_tokens)."""
+    lo = 4096
+    hi = min(131072, native_ctx) if native_ctx else 131072
+    if hi <= lo:
+        hi = lo * 4
+    lo_mib = probe_fit_mib(main_path, lo)
+    hi_mib = probe_fit_mib(main_path, hi)
+    slope = (hi_mib - lo_mib) / (hi - lo)  # MiB per token
+    if slope < 0:
+        die("fit-params probe non-monotonic; cannot estimate memory")
+    resident = max(0.0, lo_mib - slope * lo)
+    return resident, slope * 1000.0, lo, hi
+
+
+def _sysctl_memsize_bytes():
+    try:
+        out = subprocess.run(["sysctl", "-n", "hw.memsize"],
+                             capture_output=True, text=True, timeout=10)
+        return int(out.stdout.strip())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def working_set_mib(host, port):
+    """Apple Metal working set if a router is up; else ~75% of RAM estimate."""
+    try:
+        data = http_json("GET", router_url(host, port, "/v1/models"), timeout=5)
+        totals = []
+        for m in data.get("data", []):
+            for key in ("min", "max", "effective"):
+                mem = (m.get("memory") or {}).get(key) or {}
+                for dev in mem.get("devices", []):
+                    if dev.get("kind") == "device" and dev.get("total"):
+                        totals.append(dev["total"])
+        if totals:
+            return max(totals) / 1024 / 1024, "router memory measurement"
+    except Exception:  # noqa: BLE001
+        pass
+    ram = _sysctl_memsize_bytes()
+    if ram:
+        return ram * 0.75 / 1024 / 1024, "75% of hw.memsize (estimate)"
+    die("cannot determine device memory budget (sysctl hw.memsize failed)")
+
+
+def memory_budget_mib(host, port, fit_target_mib):
+    ws_mib, ws_src = working_set_mib(host, port)
+    ram = _sysctl_memsize_bytes()
+    ram_mib = ram / 1024 / 1024 if ram else ws_mib + OS_FLOOR_MIB + 1
+    budget = min(ws_mib - fit_target_mib, ram_mib - OS_FLOOR_MIB)
+    print(f"memory budget: {budget:.0f} MiB "
+          f"(working set {ws_mib:.0f} MiB via {ws_src}, "
+          f"fit-target {fit_target_mib} MiB, OS floor {OS_FLOOR_MIB} MiB)")
+    return max(budget, 0.0)
+
+
+def est_mib(resident_mib, per_1k_mib, ctx):
+    return resident_mib + per_1k_mib * ctx / 1000.0
+
+
+def choose_ctx(resident_mib, per_1k_mib, native_ctx, budget_mib,
+               want_ctx, largest):
+    cap = None
+    if largest:
+        ceiling = native_ctx or CTX_TIERS[-1]
+    else:
+        ceiling = min(native_ctx or DEFAULT_CTX_CAP, DEFAULT_CTX_CAP) \
+            if native_ctx else DEFAULT_CTX_CAP
+    fits = []
+    for tier in CTX_TIERS:
+        est = est_mib(resident_mib, per_1k_mib, tier)
+        ok = est <= budget_mib and (native_ctx is None or tier <= native_ctx)
+        print(f"  ctx {tier:>7}: est {est:7.0f} MiB {'OK' if ok else '--'}")
+        if ok:
+            fits.append(tier)
+    if want_ctx:
+        if native_ctx and want_ctx > native_ctx:
+            die(f"--ctx {want_ctx} exceeds native context {native_ctx}")
+        if est_mib(resident_mib, per_1k_mib, want_ctx) > budget_mib:
+            print(f"warning: --ctx {want_ctx} estimated over budget "
+                  f"({est_mib(resident_mib, per_1k_mib, want_ctx):.0f} MiB "
+                  f"> {budget_mib:.0f} MiB)", file=sys.stderr)
+        return want_ctx
+    candidates = [t for t in fits if t <= ceiling] or fits
+    if not candidates:
+        print("warning: no tier fits the budget; falling back to 4096",
+              file=sys.stderr)
+        return 4096
+    return candidates[-1]
+
+
+# ---------------------------------------------------------------------------
+# Preset file handling
+# ---------------------------------------------------------------------------
+
+_HEADER_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+
+
+def section_names(lines):
+    return [m.group(1).strip() for m in map(_HEADER_RE.match, lines) if m]
+
+
+def read_preset_lines(path):
+    if not path.is_file():
+        return []
+    return path.read_text().splitlines()
+
+
+def write_preset_lines(path, lines):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n")
+
+
+def append_section(path, model_id, section_text):
+    lines = read_preset_lines(path)
+    if model_id in section_names(lines):
+        die(f"[{model_id}] already exists in {path}; "
+              "edit the section manually")
+    while lines and lines[-1].strip() == "":
+        lines.pop()
+    lines.extend([""] + section_text.splitlines())
+    write_preset_lines(path, lines)
+    print(f"appended [{model_id}] to {path}")
+
+
+def remove_section(path, model_id):
+    lines = read_preset_lines(path)
+    start = None
+    for i, line in enumerate(lines):
+        m = _HEADER_RE.match(line)
+        if m and m.group(1).strip() == model_id:
+            start = i
+            break
+    if start is None:
+        die(f"[{model_id}] not found in {path}")
+    end = len(lines)
+    for i in range(start + 1, len(lines)):
+        if _HEADER_RE.match(lines[i]):
+            end = i
+            break
+    del lines[start:end]
+    while lines and lines[-1].strip() == "":
+        lines.pop()
+    write_preset_lines(path, lines)
+    print(f"removed [{model_id}] from {path}")
+
+
+def build_section(model_id, ctx, draft, found, explicit):
+    lines = [f"[{model_id}]"]
+    if explicit:
+        lines.append(f"model = {found['main']}")
+        if found["mmproj"]:
+            lines.append(f"mmproj = {found['mmproj']}")
+    lines.append(f"ctx-size = {ctx}")
+    if draft == "dflash":
+        lines.append("spec-type = draft-dflash")
+        if explicit and found["dflash"]:
+            lines.append(f"spec-draft-model = {found['dflash']}")
+        lines.append("spec-draft-n-max = 7")
+    elif draft == "mtp":
+        lines.append("spec-type = draft-mtp")
+        if explicit and found["mtp"]:
+            lines.append(f"spec-draft-model = {found['mtp']}")
+        lines.append("spec-draft-n-max = 3")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# add command
+# ---------------------------------------------------------------------------
+
+def cmd_add(ns):
+    arg = ns.model
+    if ":" in arg:
+        repo, quant = arg.rsplit(":", 1)
+    else:
+        repo, quant = arg, None
+    if "/" not in repo:
+        die(f"expected <org/repo[:quant]>, got {arg!r}")
+
+    siblings = []
+    if not ns.skip_download:
+        siblings = hf_siblings(repo)
+        download_model(repo, quant, siblings)
+
+    found = find_snapshot_files(repo, quant)
+    tag = found["tag"] or (quant.upper() if quant else None)
+    if not tag:
+        die(f"could not derive quant tag from {found['main'].name}; "
+            "pass the model as <org/repo:QUANT>")
+    model_id = f"{repo}:{tag}"
+    print(f"found: {found['main']}")
+    for label in ("mmproj", "dflash", "mtp"):
+        if found[label]:
+            print(f"  {label}: {found[label].name}")
+
+    meta = read_gguf_metadata(found["main"])
+    native_ctx = meta["native_ctx"] or 131072
+    print(f"arch={meta['arch']} native_ctx={native_ctx} "
+          f"embedded_draft={meta['embedded_draft']}")
+
+    draft = None
+    if found["dflash"]:
+        draft = "dflash"
+    elif found["mtp"] or meta["embedded_draft"]:
+        draft = "mtp"
+    if draft:
+        print(f"draft head: {draft}")
+
+    resident, per_1k, lo, hi = affine_memory(found["main"], native_ctx)
+    print(f"memory probe ({lo}/{hi} tok): resident {resident:.0f} MiB, "
+          f"KV {per_1k:.0f} MiB per 1k tokens "
+          "(sidecar weights not included)")
+    host, port = router_target(ns)
+    budget = memory_budget_mib(host, port, ns.fit_target_mib)
+    ctx = choose_ctx(resident, per_1k, native_ctx, budget, ns.ctx, ns.largest)
+
+    section = build_section(model_id, ctx, draft, found, ns.explicit_paths)
+    print(f"\nproposed section (ctx={ctx}):\n{section}\n")
+
+    if ns.dry_run:
+        print("dry-run: nothing written")
+        return 0
+    preset = Path(ns.preset).expanduser()
+    append_section(preset, model_id, section)
+    if router_healthy(host, port):
+        reload_router(host, port)
+    else:
+        print(f"start the service with:\n  llamactl service init "
+              f"--preset {preset}\n  llamactl service start")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# load / unload commands
+# ---------------------------------------------------------------------------
+
+def router_api(host, port, path, payload=None, timeout=30):
+    """GET, or POST when a payload is given. Exits with the router's error."""
+    headers = {"Content-Type": "application/json"}
+    key = os.environ.get("LLAMA_API_KEY", "").split(",")[0]
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    data = None if payload is None else json.dumps(payload).encode()
+    req = urllib.request.Request(router_url(host, port, path), data=data,
+                                 headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as exc:
+        die(f"router returned HTTP {exc.code}: "
+            f"{exc.read().decode('utf-8', 'replace').strip()}")
+    except OSError as exc:
+        die(f"cannot reach the router on {host}:{port} ({exc}); "
+            "is it started? (llamactl service start)")
+
+
+def model_short_name(model_id):
+    """Derive a human-friendly alias from a router model ID.
+
+    Examples:
+      ggml-org/Qwen2.5-Coder-7B-Q8_0-GGUF:Q8_0 -> Qwen2.5-Coder
+      ggml-org/gemma-4-26B-A4B-it-GGUF:Q4_0    -> gemma-4
+
+    The first size marker (for example, -7B or -35B) and everything after it
+    is treated as build/quantization detail, not part of the display name.
+    """
+    repo_name = model_id.rsplit("/", 1)[-1].split(":", 1)[0]
+    repo_name = re.sub(r"-GGUF$", "", repo_name, flags=re.IGNORECASE)
+    return re.sub(r"-\d+(?:\.\d+)?B(?:-.*)?$", "", repo_name,
+                  flags=re.IGNORECASE)
+
+
+def registered_models(host, port):
+    """Return model IDs currently registered with the router."""
+    data = router_api(host, port, "/v1/models")
+    models = data.get("data")
+    if not isinstance(models, list):
+        die("router returned an unexpected /v1/models response (missing data list)")
+    model_ids = [m.get("id") for m in models
+                 if isinstance(m, dict) and isinstance(m.get("id"), str)]
+    if not model_ids:
+        die("router has no registered models")
+    return model_ids
+
+
+def resolve_model_name(model_ids, supplied_name, source="registered model"):
+    """Resolve a complete model ID or a case-insensitive short alias."""
+    # Prefer an exact full-ID match before attempting aliases.
+    exact = [mid for mid in model_ids if mid.casefold() == supplied_name.casefold()]
+    if exact:
+        return exact[0]
+
+    matches = [mid for mid in model_ids
+               if model_short_name(mid).casefold() == supplied_name.casefold()]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        print(f"error: ambiguous model name {supplied_name!r}; matches:",
+              file=sys.stderr)
+        for mid in matches:
+            print(f"  {model_short_name(mid)}  ({mid})", file=sys.stderr)
+        raise SystemExit(1)
+
+    print(f"error: no {source} matches {supplied_name!r}", file=sys.stderr)
+    print("Available model names:", file=sys.stderr)
+    for mid in model_ids:
+        print(f"  {model_short_name(mid)}  ({mid})", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def resolve_model_id(host, port, supplied_name):
+    """Resolve against models currently registered with the router."""
+    return resolve_model_name(registered_models(host, port), supplied_name)
+
+
+def resolve_preset_model_id(preset, supplied_name):
+    """Resolve against model sections in the preset file."""
+    names = section_names(read_preset_lines(preset))
+    if not names:
+        die(f"no model sections in {preset}")
+    return resolve_model_name(names, supplied_name, source=f"model in {preset}")
+
+
+def router_model_statuses(host, port):
+    """Map registered router model IDs to their status values."""
+    data = http_json("GET", router_url(host, port, "/v1/models"), timeout=5)
+    models = data.get("data")
+    if not isinstance(models, list):
+        die("router returned an unexpected /v1/models response (missing data list)")
+    return {m["id"]: (m.get("status") or {}).get("value", "?")
+            for m in models
+            if isinstance(m, dict) and isinstance(m.get("id"), str)}
+
+
+def cmd_model_list(ns):
+    """List preset sections with router status, plus any extra router models."""
+    preset = Path(ns.preset).expanduser()
+    names = section_names(read_preset_lines(preset))
+    host, port = router_target(ns)
+    statuses = None
+    if router_healthy(host, port):
+        try:
+            statuses = router_model_statuses(host, port)
+        except Exception as exc:  # noqa: BLE001
+            print(f"warning: could not list router models ({exc})", file=sys.stderr)
+    else:
+        print(f"no router answering on http://{host}:{port}", file=sys.stderr)
+
+    if not names and statuses is None:
+        print(f"no models in {preset} and no router answering on "
+              f"http://{host}:{port}")
+        return 0
+    if names:
+        print(f"{preset}:")
+        for mid in names:
+            if statuses is None:
+                status = "router not running"
+            elif mid in statuses:
+                status = statuses[mid] or "?"
+            else:
+                status = "not registered"
+            print(f"  {mid}  [{status}]")
+    else:
+        print(f"no model sections in {preset}")
+
+    extras = sorted(mid for mid in (statuses or {}) if mid not in names)
+    if extras:
+        print(f"\nhttp://{host}:{port} models not in {preset}:")
+        for mid in extras:
+            print(f"  {mid}  [{statuses[mid] or '?'}]")
+    return 0
+
+
+def cmd_model_remove(ns):
+    """Remove a model section from the preset and reload the router."""
+    preset = Path(ns.preset).expanduser()
+    model_id = resolve_preset_model_id(preset, ns.model)
+    remove_section(preset, model_id)
+    host, port = router_target(ns)
+    reload_router(host, port)
+    return 0
+
+
+def load_unload_model(ns):
+    """Load or unload a registered model without changing the preset."""
+    host, port = router_target(ns)
+    model_id = resolve_model_id(host, port, ns.model)
+    # As before: load returns once accepted, unload waits until it is done.
+    wait = "?wait=1" if ns.action == "unload" else ""
+    result = router_api(host, port, f"/models/{ns.action}{wait}",
+                        {"model": model_id}, timeout=600)
+    if result.get("success") is not True:
+        die(f"router {ns.action} failed for {model_id}: {result}")
+    print(f"{model_id}: {ns.action} request succeeded")
+    return 0
+
+
+def cmd_model(ns):
+    if ns.action == "add":
+        return cmd_add(ns)
+    if ns.action == "list":
+        return cmd_model_list(ns)
+    if ns.action == "remove":
+        return cmd_model_remove(ns)
+    return load_unload_model(ns)
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def main(argv=None):
+    p = argparse.ArgumentParser(
+        prog="llamactl",
+        description="Control the local llama.cpp service and models preset.")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    ps = sub.add_parser("service", help="init/start/stop/restart/status the service")
+    ps_sub = ps.add_subparsers(dest="action", required=True)
+    p_init = ps_sub.add_parser("init", help="install the LaunchAgent or systemd unit")
+    add_service_start_options(p_init)
+    for name in ("start", "stop", "restart"):
+        q = ps_sub.add_parser(name)
+        q.add_argument("--host", default=DEFAULT_HOST)
+        q.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p_status = ps_sub.add_parser("status")
+    p_status.add_argument("--host", default=None)
+    p_status.add_argument("--port", type=int, default=None)
+
+    pm = sub.add_parser("model", help="add, list, remove, load, or unload models")
+    pm_sub = pm.add_subparsers(dest="action", required=True)
+
+    pa = pm_sub.add_parser("add", help="download a model, detect its parameters, "
+                                       "and append it to the preset")
+    pa.add_argument("model", help="<org/repo[:quant]>, e.g. ggml-org/gemma-4-12B-it-GGUF:Q4_0")
+    pa.add_argument("--ctx", type=int, default=None,
+                    help="pin this ctx-size instead of auto-detecting")
+    pa.add_argument("--largest", action="store_true",
+                    help="pick the largest tier that fits (default: cap at 32k)")
+    pa.add_argument("--preset", default=str(DEFAULT_PRESET))
+    pa.add_argument("--host", default=None)
+    pa.add_argument("--port", type=int, default=None)
+    pa.add_argument("--fit-target-mib", type=int, default=DEFAULT_FIT_TARGET)
+    pa.add_argument("--skip-download", action="store_true",
+                    help="only detect parameters for an already-cached model")
+    pa.add_argument("--dry-run", action="store_true",
+                    help="print the proposed section without writing it")
+    pa.add_argument("--explicit-paths", action="store_true",
+                    help="include model=/mmproj=/spec-draft-model= paths "
+                         "(default: minimal section, paths auto-resolved "
+                         "from the HF cache)")
+
+    pl = pm_sub.add_parser("list", help="list preset models and router status")
+    pl.add_argument("--preset", default=str(DEFAULT_PRESET))
+    pl.add_argument("--host", default=None)
+    pl.add_argument("--port", type=int, default=None)
+
+    pr = pm_sub.add_parser("remove", help="remove a model section from the preset")
+    pr.add_argument("model", help="short model name (e.g. Qwen2.5-Coder) or full model ID")
+    pr.add_argument("--preset", default=str(DEFAULT_PRESET))
+    pr.add_argument("--host", default=None)
+    pr.add_argument("--port", type=int, default=None)
+
+    for name, help_text in (("load", "load a model into the running router"),
+                            ("unload", "unload a model from the running router")):
+        q = pm_sub.add_parser(name, help=help_text)
+        q.add_argument("model", help="short model name (e.g. Qwen2.5-Coder) or full router model ID")
+        q.add_argument("--host", default=None)
+        q.add_argument("--port", type=int, default=None)
+
+    ns = p.parse_args(argv)
+    try:
+        if ns.command == "service":
+            return cmd_service(ns)
+        if ns.command == "model":
+            return cmd_model(ns)
+    except BrokenPipeError:
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
