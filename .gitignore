@@ -3,3 +3,9 @@
 *.xz
 */pkg/*
 */src/*
+.DS_Store
+*.swp
+*.swo
+*~
+*.pyc
+__pycache__/
