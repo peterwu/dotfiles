@@ -1,0 +1,104 @@
+# lf configuration
+# Press <f-1> inside lf for the full documentation, or run `lf -doc`.
+
+# --- interface -----------------------------------------------------------
+set drawbox true
+set borderstyle roundbox
+set ratios 1:2:4
+set info size:time
+set timefmt '2006-01-02 15:04'
+set dircounts true
+set scrolloff 5
+set tabstop 4
+set promptfmt "\033[1;34m%w\033[0m \033[1;32m%f\033[0m"
+
+# --- navigation & previews ----------------------------------------------
+set hidden false
+set ignorecase true
+set smartcase true
+set wrapscan true
+set incsearch true
+set watch true
+set preload true
+set preview true
+set previewer ~/.config/lf/pv.sh
+
+# --- commands ------------------------------------------------------------
+
+# Preview Markdown with mdd full-screen; use $PAGER for other files.
+cmd preview ${{
+    base=${f##*/}
+    case "$base" in
+        *.*) ext=${base##*.} ;;
+        *) ext= ;;
+    esac
+    ext=$(printf '%s' "$ext" | tr '[:upper:]' '[:lower:]')
+    case "$ext" in
+        md|markdown|mkd)
+            if command -v mdd >/dev/null 2>&1; then
+                exec mdd "$f"
+            fi
+            ;;
+    esac
+    pager=${PAGER:-less}
+    exec $pager "$f"
+}}
+map i preview
+
+# Open files in $EDITOR (falling back to vim); directories still navigate.
+cmd open ${{
+    editor=${EDITOR:-vim}
+    $editor "$f"
+}}
+
+# Fuzzy jump (<c-f>). Uses fd when available, otherwise find.
+cmd fzf_jump ${{
+    if command -v fd >/dev/null 2>&1; then
+        res=$(fd --hidden --exclude .git . | fzf --reverse --prompt='jump> ') || exit 0
+    else
+        res=$(find . -mindepth 1 \( -name .git -prune \) -o -print | sed 's|^\./||' | fzf --reverse --prompt='jump> ') || exit 0
+    fi
+    [ -n "$res" ] || exit 0
+    case "$res" in
+        /*|./*) path=$res ;;
+        *) path=./$res ;;
+    esac
+    esc=$(printf '%s' "$path" | sed 's/[\\"]/\\&/g')
+    if [ -d "$path" ]; then
+        lf -remote "send $id cd \"$esc\""
+    else
+        lf -remote "send $id select \"$esc\""
+    fi
+}}
+map <c-f> :fzf_jump
+
+# Bulk rename selected files (or the current file) in $EDITOR.
+cmd bulkrename ${{
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/lf-rename.XXXXXX") || exit 1
+    trap 'rm -rf "$tmp"' 0
+    trap 'exit 1' HUP INT TERM
+    printf '%s\n' "$fx" > "$tmp/orig"
+    cp "$tmp/orig" "$tmp/edit"
+    editor=$EDITOR
+    [ -n "$editor" ] || editor=${VISUAL:-}
+    [ -n "$editor" ] || editor=vi
+    $editor "$tmp/edit" || exit 1
+    failed=0
+    while IFS= read -r old <&3 && IFS= read -r new <&4; do
+        [ "$old" = "$new" ] && continue
+        [ -n "$new" ] || continue
+        if [ -e "$new" ] || [ -L "$new" ]; then
+            failed=1
+            continue
+        fi
+        mv -- "$old" "$new" || failed=1
+    done 3<"$tmp/orig" 4<"$tmp/edit"
+    lf -remote "send $id load"
+    if [ "$failed" -ne 0 ]; then
+        lf -remote "send $id echo bulkrename: some files were not renamed"
+    fi
+}}
+map R bulkrename
+
+# Delete current/selected files with the built-in confirmation prompt.
+map D delete
