@@ -450,3 +450,257 @@ sudo userdel yggdrasil-worker
 sudo groupdel yggdrasil
 sudo groupdel yggdrasil-worker
 ```
+
+---
+
+# Alternative Setup: Fedora-based Variant
+
+The sections below describe an alternative Fedora Everything-based
+setup for *nasberry*. Where it conflicts with the RHEL 10 setup above
+(partition table, torrent tool, Samba configuration, networking),
+choose one variant.
+
+## Preparation (Fedora variant)
+
+- download the Everything iso from https://alt.fedoraproject.org/
+- burn the iso to usb key
+
+```bash
+sudo dd bs=4M if=/path/to/Fedora-Everything-netinst-x86_64-XYZ.iso of=/dev/sdx status=progress && sync
+```
+
+## System Installation (Fedora variant)
+
+- name the system *nasberry*
+- partition the ssd
+
+| size | mount point        | type  |
+|------|--------------------|-------|
+| 512M | /boot/efi          | vfat  |
+| REST | /{@, @home, @data} | btrfs |
+
+- create an administrative account, admin (DO NOT create regular user accounts)
+- do not install weak dependencies
+
+```bash
+echo "install_weak_deps=False" >> /etc/dnf/dnf.conf
+```
+
+- use static configuration
+
+```bash
+sudo dnf remove NetworkManager dhcp-client
+```
+
+```
+/etc/systemd/network/20-wired.network
+
+[Match]
+Name=enp1s0
+
+[Network]
+Address=192.168.0.254/24
+Gateway=192.168.0.1
+DNS=192.168.0.1
+```
+
+```bash
+sudo systemctl enable systemd-networkd
+```
+
+## Configure BitTorrent with transmission
+
+- install transmission daemon
+
+```bash
+sudo dnf install transmission-daemon
+```
+
+- create directories
+
+```bash
+sudo mkdir -p /data/torrents/{incomplete,download}
+sudo chown -R transmission /data/torrents/{incomplete,download}
+```
+
+- configure settings
+
+```json
+{
+    "download-dir": "/data/torrents/download",
+    "incomplete-dir": "/data/torrents/incomplete",
+    "peer-port": 51414,
+    "rpc-host-whitelist": "nasberry",
+    "rpc-whitelist": "127.0.0.1,192.168.0.*",
+}
+```
+
+- firewall
+
+```bash
+sudo firewall-cmd --permanent --add-port 9091/tcp
+sudo firewall-cmd --permanent --add-port=51414/tcp
+sudo firewall-cmd --reload
+```
+
+- start transmission daemon
+
+```bash
+sudo systemctl enable transmission-daemon
+```
+
+## Configure Samba with multiple users
+
+- install samba
+
+```bash
+sudo dnf install samba samba-client
+```
+
+- create users
+
+```bash
+sudo useradd -r -s /sbin/nologin peter
+sudo useradd -r -s /sbin/nologin michelle
+sudo useradd -r -s /sbin/nologin yvonne
+sudo useradd -r -s /sbin/nologin yvette
+
+sudo smbpasswd -a peter
+sudo smbpasswd -a michelle
+sudo smbpasswd -a yvonne
+sudo smbpasswd -a yvette
+```
+
+- create a samba group
+
+```bash
+sudo groupadd sambausers
+```
+
+- add users to the group
+
+```bash
+sudo usermod -aG sambausers peter
+sudo usermod -aG sambausers michelle
+sudo usermod -aG sambausers yvonne
+sudo usermod -aG sambausers yvette
+```
+
+- create directories
+
+```bash
+sudo mkdir -p /data/share/{peter,michelle,yvonne,yvette}
+
+sudo chown -R peter    /data/share/peter
+sudo chown -R michelle /data/share/michelle
+sudo chown -R yvonne   /data/share/yvonne
+sudo chown -R yvette   /data/share/yvette
+```
+
+- configure SELinux
+
+```bash
+sudo semanage fcontext -a -t samba_share_t "/data/torrents/download(/.*)?"
+sudo restorecon -Rv /data/torrents/download
+
+sudo semanage fcontext -a -t samba_share_t "/data/torrents/incomplete(/.*)?"
+sudo restorecon -Rv /data/torrents/incomplete
+
+sudo semanage fcontext -a -t samba_share_t "/data/share(/.*)?"
+sudo restorecon -Rv /data/share
+```
+
+- configure firewall
+
+```bash
+sudo firewall-cmd --permanent --add-service=samba
+sudo firewall-cmd --reload
+```
+
+- edit /etc/samba/smb.conf
+
+```
+[global]
+   workgroup = HOME
+   server string = Samba Server %v
+   security = user
+   map to guest = Bad User
+   dns proxy = no
+   log file = /var/log/samba/log.%m
+   max log size = 1000
+
+[Downloads]
+   comment = Torrent Downloads
+   path = /data/torrents/download
+   browsable = yes
+   writable = no
+   read only = yes
+   public = no
+   valid users = @sambausers
+
+[Peter]
+   comment = Peter's Private Share
+   path = /data/share/peter
+   browsable = yes
+   writable = yes
+   guest ok = no
+   read only = no
+   public = no
+   valid users = peter
+```
+
+- test and enable Samba
+
+```bash
+sudo testparm
+sudo systemctl enable smb nmb
+```
+
+## Configure Virtualization with virt-install
+
+- install virtualization packages
+
+```bash
+sudo dnf install qemu-kvm libvirt-daemon-kvm libvirt-client virt-install
+```
+
+- start and enable the libvirtd service
+
+```bash
+sudo systemctl start libvirtd
+sudo systemctl enable libvirtd
+```
+
+- install a vm
+
+```bash
+virt-install \
+--name fedora40-server \
+--memory 2048 \
+--vcpus 1 \
+--disk path=~/.local/share/libvirt/images/fedora40-server.qcow2,size=20 \
+--cdrom ~/path/to/your/fedora40-server.iso \
+--os-variant fedora40 \
+--graphics vnc,listen=0.0.0.0,password=foobar \
+--noautoconsole
+```
+
+- prepare to connect to vm
+
+```bash
+virsh list
+
+# :0 → port 5900
+# :1 → port 5901
+virsh vncdisplay fedora40-server
+
+# open firewall port
+sudo firewall-cmd --permanent --add-port=5900/tcp
+sudo firewall-cmd --reload
+```
+
+- connect from macOS using Screen Sharing
+
+```
+vnc://<your-server-ip>:5900
+```
