@@ -5,7 +5,7 @@ editors, terminals, command-line tools and system setup notes.
 
 ## dotsync
 
-`dotsync.py` keeps the files in this repo in sync with their real locations.
+`dotsync` keeps the files in this repo in sync with their real locations.
 `dotsync.ini` lists what it manages; anything not listed, such as the system
 files in `etc/` and `systemd/`, is left for you to install by hand.
 It copies files (no symlinks), skips anything matched by the repo's
@@ -23,14 +23,14 @@ It copies files (no symlinks), skips anything matched by the repo's
 2. From the repo, see how it compares with this machine:
 
    ```bash
-   ./dotsync.py status
-   ./dotsync.py diff
+   ./dotsync status
+   ./dotsync diff
    ```
 
 3. Install the tool itself to `~/.local/bin/dotsync`:
 
    ```bash
-   ./dotsync.py push dotsync
+   ./dotsync push dotsync
    ```
 
 With `~/.local/bin` on your `PATH`, you can then run `dotsync` from anywhere.
@@ -163,7 +163,7 @@ If only the system side exists yet, `pull` imports it into the repo;
 for a file deleted from the repo after an earlier sync, `pull -f`
 brings it back.
 
-After editing `dotsync.ini` or `dotsync.py` in the repo, update the installed copy:
+After editing `dotsync.ini` or `dotsync` in the repo, update the installed copy:
 
 ```bash
 dotsync push dotsync

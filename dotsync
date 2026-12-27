@@ -1,14 +1,48 @@
 #!/usr/bin/env python3
 """Sync dotfiles between this repo and their real locations, per dotsync.ini.
 
-  status    list files that differ, which side changed, and masked entries
-  diff      show differences (- system, + repo)
-  push      copy repo -> system
-  pull      copy system -> repo
-  mask      hide NAME(s) from syncing on this machine (local only)
-  unmask    show NAME(s) again
-  add       copy a system file or folder into the repo and map it in dotsync.ini
-  purge     delete NAME(s) from repo and system, and from dotsync.ini
+Commands (only the listed switches apply):
+  status [FILTER ...] [-x TEXT ...]
+      List files that differ, which side changed, and masked entries.
+  diff [FILTER ...] [-x TEXT ...]
+      Show differences (- system, + repo).
+  push [FILTER ...] [-n] [-f] [-x TEXT ...]
+      Copy repo -> system.
+  pull [FILTER ...] [-n] [-f] [-x TEXT ...]
+      Copy system -> repo.
+  mask NAME ...
+      Hide NAME(s) from syncing on this machine (local only).
+  unmask NAME ...
+      Show NAME(s) again.
+  add SYSTEM_PATH --to REPO_PATH [--for linux|macos] [-n]
+      Copy a system file or folder into the repo and map it in dotsync.ini.
+  purge NAME ... [-n] [-f]
+      Delete NAME(s) from repo, system, and dotsync.ini.
+
+Options:
+  -n, --dry-run       Show what push/pull/add would do, or what purge would
+                      delete, without doing it.
+  -f, --force         Overwrite even if the other side would lose changes;
+                      for purge, skip the confirmation prompt.
+  -x, --exclude TEXT  For status/diff/push/pull: skip every path containing
+                      TEXT; repeat the option for each TEXT.
+  --to REPO_PATH      For add: destination repo path, relative to the repo.
+  --for linux|macos   For add: ini section (default: all).
+  -h, --help          Show this help message and exit.
+
+Arguments:
+  FILTER       Match repo paths and system paths for status/diff/push/pull.
+  NAME         Ini key(s) such as bat/config or a folder like kitty.
+  SYSTEM_PATH  Existing file or folder outside the repo (not a symlink).
+
+Examples:
+  dotsync status
+  dotsync push -n
+  dotsync push bashrc tmux -f
+  dotsync add ~/.config/foo --to foo
+  dotsync add ~/.config/foo/linux.conf --to foo/linux.conf --for linux
+  dotsync add ~/.bashrc.d/70-git.sh --to bash/bashrc.d/70-git.sh
+  dotsync purge ghostty
 
 Nothing is ever permanently deleted: push/pull never delete anything, and
 purge first moves content to the backups folder. Files changed on both
@@ -752,32 +786,26 @@ def show_diff(src, dst):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter,
-                                 usage="%(prog)s {status,diff,push,pull,mask,unmask,add,purge} "
-                                       "[arg ...] [-h|--help] [-n|--dry-run] "
-                                       "[-f|--force] [-x|--exclude TEXT]")
+    ap = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        usage="%(prog)s COMMAND [ARGS ...] [OPTIONS]",
+        add_help=False)
+    ap.add_argument("-h", "--help", action="help", help=argparse.SUPPRESS)
     ap.add_argument("command",
                     choices=["status", "diff", "push", "pull",
-                             "mask", "unmask", "add", "purge"])
-    ap.add_argument("filter", nargs="*", metavar="arg",
-                    help="path filter for status/diff/push/pull; "
-                         "SYSTEM_PATH for add; NAME(s) to mask/unmask/purge "
-                         "(ini keys, e.g. bat/config)")
-    ap.add_argument("--to", metavar="REPO_PATH",
-                    help="repo path for add, relative to the repo")
+                             "mask", "unmask", "add", "purge"],
+                    help=argparse.SUPPRESS)
+    ap.add_argument("filter", nargs="*", metavar="arg", help=argparse.SUPPRESS)
+    ap.add_argument("--to", metavar="REPO_PATH", help=argparse.SUPPRESS)
     ap.add_argument("--for", dest="for_section", choices=["linux", "macos"],
-                    metavar="{linux,macos}",
-                    help="ini section for add (default: all)")
+                    metavar="{linux,macos}", help=argparse.SUPPRESS)
     ap.add_argument("-n", "--dry-run", action="store_true",
-                    help="show what push, pull or add would do, or what purge "
-                         "would delete, without doing it")
+                    help=argparse.SUPPRESS)
     ap.add_argument("-f", "--force", action="store_true",
-                    help="overwrite even if the other side would lose changes; "
-                         "for purge, skip the confirmation prompt")
+                    help=argparse.SUPPRESS)
     ap.add_argument("-x", "--exclude", action="append", default=[], metavar="TEXT",
-                    help="skip every path containing TEXT; "
-                         "repeat the option for each TEXT")
+                    help=argparse.SUPPRESS)
     if len(sys.argv) == 1:
         return ap.print_help()
     args = ap.parse_intermixed_args()
