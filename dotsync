@@ -411,8 +411,52 @@ def purge_entries(names, force=False, dry_run=False):
     print(f"{dropped} purged, backed up to {backup}")
 
 
+def ini_line_key(line):
+    stripped = line.strip()
+    if (not stripped or stripped.startswith(("#", ";", "["))
+            or "=" not in stripped):
+        return None
+    return stripped.split("=", 1)[0].strip()
+
+
+def ini_top_key(key):
+    return key == "dotsync" or key.startswith(("dotsync.", "dotsync/"))
+
+
+def ini_sort_key(key):
+    return key.casefold(), key
+
+
+def ini_comment_insert(lines, start, index):
+    while index > start + 1 and lines[index - 1].lstrip().startswith(("#", ";")):
+        index -= 1
+    return index
+
+
+def ini_align_section(lines, start):
+    end = len(lines)
+    for i in range(start + 1, len(lines)):
+        stripped = lines[i].strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            end = i
+            break
+    rows = []
+    width = 0
+    for i in range(start + 1, end):
+        if ini_line_key(lines[i]) is None:
+            continue
+        raw = lines[i].rstrip("\r\n")
+        ending = lines[i][len(raw):]
+        key, value = raw.split("=", 1)
+        key, value = key.strip(), value.strip()
+        rows.append((i, key, value, ending))
+        width = max(width, len(key))
+    for i, key, value, ending in rows:
+        lines[i] = f"{key:<{width}} = {value}{ending}"
+
+
 def ini_text_with_line(text, key, dest, section):
-    """Insert key = dest at the end of [section], adding the section if needed."""
+    """Insert key = dest alphabetically in [section], adding it if needed."""
     lines = text.splitlines(keepends=True)
     start = None
     for i, line in enumerate(lines):
@@ -431,12 +475,67 @@ def ini_text_with_line(text, key, dest, section):
         if stripped.startswith("[") and stripped.endswith("]"):
             end = i
             break
-    insert = end
-    while insert > start + 1 and not lines[insert - 1].strip():
-        insert -= 1
-    if insert > 0 and not lines[insert - 1].endswith(("\n", "\r")):
-        lines[insert - 1] += "\n"
-    lines.insert(insert, f"{key} = {dest}\n")
+    tail = end
+    while tail > start + 1 and not lines[tail - 1].strip():
+        tail -= 1
+
+    entries = []
+    for i in range(start + 1, end):
+        entry_key = ini_line_key(lines[i])
+        if entry_key is not None:
+            entries.append((i, entry_key))
+    top_entries = []
+    for i, entry_key in entries:
+        if not ini_top_key(entry_key):
+            break
+        top_entries.append((i, entry_key))
+    other_entries = entries[len(top_entries):]
+
+    new_line = f"{key} = {dest}\n"
+    if not lines[start].endswith(("\n", "\r")):
+        lines[start] += "\n"
+
+    if ini_top_key(key):
+        if top_entries:
+            before = next((i for i, k in top_entries
+                           if ini_sort_key(k) > ini_sort_key(key)), None)
+            if before is not None:
+                insert = ini_comment_insert(lines, start, before)
+                lines.insert(insert, new_line)
+            else:
+                last = top_entries[-1][0]
+                if not lines[last].endswith(("\n", "\r")):
+                    lines[last] += "\n"
+                lines.insert(last + 1, new_line)
+        else:
+            insert = start + 1
+            lines.insert(insert, new_line)
+            if (insert + 1 < len(lines)
+                    and lines[insert + 1].strip()):
+                lines.insert(insert + 1, "\n")
+        ini_align_section(lines, start)
+        return "".join(lines)
+
+    before = next((i for i, k in other_entries
+                   if ini_sort_key(k) > ini_sort_key(key)), None)
+    if before is not None:
+        lines.insert(ini_comment_insert(lines, start, before), new_line)
+    elif other_entries:
+        last = other_entries[-1][0]
+        if not lines[last].endswith(("\n", "\r")):
+            lines[last] += "\n"
+        lines.insert(last + 1, new_line)
+    elif top_entries:
+        last = top_entries[-1][0]
+        if not lines[last].endswith(("\n", "\r")):
+            lines[last] += "\n"
+        lines.insert(last + 1, "\n")
+        lines.insert(last + 2, new_line)
+    else:
+        if not lines[tail - 1].endswith(("\n", "\r")):
+            lines[tail - 1] += "\n"
+        lines.insert(tail, new_line)
+    ini_align_section(lines, start)
     return "".join(lines)
 
 

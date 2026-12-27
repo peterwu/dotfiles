@@ -151,7 +151,9 @@ dotsync add ~/.config/foo --to foo -n   # preview
 ```
 
 Without `--for`, the line goes under `[all]`; `--for linux` or
-`--for macos` uses that section. `SYSTEM_PATH` must be a file or folder,
+`--for macos` uses that section. Entries are inserted alphabetically and
+the section is aligned by `=`; `dotsync` entries stay at the top.
+`SYSTEM_PATH` must be a file or folder,
 not a symlink, and must be outside the repo; a folder must not contain
 symlinks. `--to` becomes the ini key, so it cannot contain `=` or start
 with `#`, `;`, or `[`. A system path inside an already mapped folder,
