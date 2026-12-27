@@ -1,11 +1,11 @@
-# Peter’s Linux and macOS setup
+# My Linux and macOS setup
 
 Configuration files and helper scripts for my shell,
 editors, terminals, command-line tools and system setup notes.
 
 ## dotsync
 
-`dotsync` keeps the files in this repo in sync with their real locations.
+`dotsync`, in the [`dotsync/`](dotsync/) folder, keeps the files in this repo in sync with their real locations.
 `dotsync.ini` lists what it manages; anything not listed, such as the system
 files in `etc/` and `systemd/`, is left for you to install by hand.
 It copies files (no symlinks), skips anything matched by the repo's
@@ -13,7 +13,7 @@ It copies files (no symlinks), skips anything matched by the repo's
 
 ### Setup
 
-1. Clone this repo and set its location in `dotsync.ini`:
+1. Clone this repo and set its location in `dotsync/dotsync.ini`:
 
    ```ini
    [general]
@@ -23,14 +23,14 @@ It copies files (no symlinks), skips anything matched by the repo's
 2. From the repo, see how it compares with this machine:
 
    ```bash
-   ./dotsync status
-   ./dotsync diff
+   ./dotsync/dotsync status
+   ./dotsync/dotsync diff
    ```
 
 3. Install the tool itself to `~/.local/bin/dotsync`:
 
    ```bash
-   ./dotsync push dotsync
+   ./dotsync/dotsync push dotsync
    ```
 
 With `~/.local/bin` on your `PATH`, you can then run `dotsync` from anywhere.
@@ -126,6 +126,7 @@ foot/foot.ini = ~/.config/foot/foot.ini
 devel/vscode-settings.json = ~/Library/Application Support/Code/User/settings.json
 ```
 
+- `[dotsync]` holds the tool’s own files; `add` and `purge` leave it alone.
 - `[all]` applies everywhere; `[linux]` and `[macos]` only on that system.
 - A folder entry covers every file in the repo folder.
 - A more specific entry overrides its folder's entry, for example to limit one script to Linux.
@@ -152,7 +153,7 @@ dotsync add ~/.config/foo --to foo -n   # preview
 
 Without `--for`, the line goes under `[all]`; `--for linux` or
 `--for macos` uses that section. Entries are inserted alphabetically and
-the section is aligned by `=`; `dotsync` entries stay at the top.
+the section is aligned by `=`.
 `SYSTEM_PATH` must be a file or folder,
 not a symlink, and must be outside the repo; a folder must not contain
 symlinks. `--to` becomes the ini key, so it cannot contain `=` or start

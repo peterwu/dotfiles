@@ -64,7 +64,8 @@ import tempfile
 import time
 from pathlib import Path
 
-SECTIONS = ("all", "linux", "macos")
+SECTIONS = ("dotsync", "all", "linux", "macos")
+INI_IN_REPO = "dotsync/dotsync.ini"
 STATE_DIR = Path.home() / ".local/state/dotsync"
 STATE = STATE_DIR / "state.json"
 MASKS = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "dotsync/masks.json"
@@ -98,9 +99,12 @@ def read_ini(path):
 
 
 def find_repo(path):
-    """The config's own folder if it sits by the script, else its repo setting."""
+    """The git checkout holding the script's config, else its repo setting."""
     if path.parent == Path(__file__).resolve().parent:
-        return path.parent
+        for folder in (path.parent, *path.parent.parents):
+            if (folder / ".git").exists():
+                return folder
+        sys.exit(f"{path}: not inside a git repo")
     repo = read_ini(path).get("general", "repo", fallback="")
     if not repo:
         sys.exit(f"{path}: add 'repo = /path/to/dotfiles' under [general]")
@@ -188,7 +192,7 @@ def load_entries():
     found = {}
     for name, dest, section in rows:
         src, root = REPO / name, expand(dest)
-        here = section in ("all", OS)
+        here = section in ("dotsync", "all", OS)
         if src.is_dir():
             rels = {p.relative_to(src) for p in walk(src)}
             for rel in rels:
@@ -299,7 +303,7 @@ def stash(path, dest):
 
 def ini_copies():
     """Repo dotsync.ini plus installed copy, if any; require them to match."""
-    repo_ini = REPO / "dotsync.ini"
+    repo_ini = REPO / INI_IN_REPO
     xdg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     installed = xdg / "dotsync/dotsync.ini"
     if not repo_ini.is_file():
@@ -336,7 +340,8 @@ def purge_entries(names, force=False, dry_run=False):
     """Delete components from repo, system and dotsync.ini (backed up first)."""
     ini_copies()
     cfg = load_config()
-    rows = [(name, dest) for s in SECTIONS for name, dest in cfg[s].items()]
+    rows = [(name, dest) for s in SECTIONS if s != "dotsync"
+            for name, dest in cfg[s].items()]
     masks = load_masks()
     targets, ini_drop = [], set()
     for raw in names:
@@ -344,6 +349,8 @@ def purge_entries(names, force=False, dry_run=False):
         if not name:
             print("warning: ignoring empty name", file=sys.stderr)
             continue
+        if Path(name).parts[0] == "dotsync":
+            sys.exit(f"{raw}: purge does not remove dotsync itself")
         matched = False
         for key, dest in rows:
             if key == name or key.startswith(name + "/"):
@@ -419,10 +426,6 @@ def ini_line_key(line):
     return stripped.split("=", 1)[0].strip()
 
 
-def ini_top_key(key):
-    return key == "dotsync" or key.startswith(("dotsync.", "dotsync/"))
-
-
 def ini_sort_key(key):
     return key.casefold(), key
 
@@ -484,57 +487,19 @@ def ini_text_with_line(text, key, dest, section):
         entry_key = ini_line_key(lines[i])
         if entry_key is not None:
             entries.append((i, entry_key))
-    top_entries = []
-    for i, entry_key in entries:
-        if not ini_top_key(entry_key):
-            break
-        top_entries.append((i, entry_key))
-    other_entries = entries[len(top_entries):]
-
     new_line = f"{key} = {dest}\n"
     if not lines[start].endswith(("\n", "\r")):
         lines[start] += "\n"
 
-    if ini_top_key(key):
-        if top_entries:
-            before = next((i for i, k in top_entries
-                           if ini_sort_key(k) > ini_sort_key(key)), None)
-            if before is not None:
-                insert = ini_comment_insert(lines, start, before)
-                lines.insert(insert, new_line)
-            else:
-                last = top_entries[-1][0]
-                if not lines[last].endswith(("\n", "\r")):
-                    lines[last] += "\n"
-                lines.insert(last + 1, new_line)
-        else:
-            insert = start + 1
-            lines.insert(insert, new_line)
-            if (insert + 1 < len(lines)
-                    and lines[insert + 1].strip()):
-                lines.insert(insert + 1, "\n")
-        ini_align_section(lines, start)
-        return "".join(lines)
-
-    before = next((i for i, k in other_entries
+    before = next((i for i, k in entries
                    if ini_sort_key(k) > ini_sort_key(key)), None)
     if before is not None:
         lines.insert(ini_comment_insert(lines, start, before), new_line)
-    elif other_entries:
-        last = other_entries[-1][0]
+    else:
+        last = entries[-1][0] if entries else tail - 1
         if not lines[last].endswith(("\n", "\r")):
             lines[last] += "\n"
         lines.insert(last + 1, new_line)
-    elif top_entries:
-        last = top_entries[-1][0]
-        if not lines[last].endswith(("\n", "\r")):
-            lines[last] += "\n"
-        lines.insert(last + 1, "\n")
-        lines.insert(last + 2, new_line)
-    else:
-        if not lines[tail - 1].endswith(("\n", "\r")):
-            lines[tail - 1] += "\n"
-        lines.insert(tail, new_line)
     ini_align_section(lines, start)
     return "".join(lines)
 
@@ -645,9 +610,11 @@ def add_entry(raw_system, raw_to, for_section, dry_run=False):
                              f"{name} = {dest}")
         check_add_tree(source)
     to = clean_repo_path(raw_to)
+    if Path(to).parts[0] == "dotsync":
+        sys.exit(f"{raw_to}: the dotsync folder is reserved for the tool")
 
     active = []
-    for section in ("all", OS):
+    for section in ("dotsync", "all", OS):
         for name, dest in cfg[section].items():
             active.append((normalize_name(name), absolute_path(dest)))
     for name, root in active:
