@@ -69,20 +69,29 @@ def run(cmd, capture=False, timeout=None):
                           timeout=timeout, check=False)
 
 
-def http_json(method, url, timeout=5):
-    req = urllib.request.Request(url, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8", "replace"))
-
-
 def router_url(host, port, path):
     return f"http://{host}:{port}{path}"
 
 
+def router_request(host, port, path, payload=None, timeout=5, method=None):
+    """Send a router request with the API key and return parsed JSON."""
+    if method is None:
+        method = "POST" if payload is not None else "GET"
+    headers = {"Content-Type": "application/json"}
+    key = llama_api_key()
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    data = None if payload is None else json.dumps(payload).encode()
+    req = urllib.request.Request(router_url(host, port, path), data=data,
+                                 headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", "replace"))
+
+
 def router_healthy(host, port):
     try:
-        return http_json("GET", router_url(host, port, "/health"),
-                         timeout=3).get("status") == "ok"
+        return router_request(host, port, "/health",
+                              timeout=3).get("status") == "ok"
     except Exception:
         return False
 
@@ -94,7 +103,7 @@ def reload_router(host, port):
               "preset applies on next service start")
         return False
     try:
-        http_json("GET", router_url(host, port, "/models?reload=1"), timeout=15)
+        router_request(host, port, "/models?reload=1", timeout=15)
         print("router reloaded preset (GET /models?reload=1)")
         return True
     except Exception as exc:  # noqa: BLE001 - report and move on
@@ -154,22 +163,67 @@ def port_in_use(host, port):
         return False
 
 
-def agent_address():
-    """(host, port) from the installed service file, else the defaults."""
+def _unit_unquote(value, exec_start=False):
+    """Reverse the quoting/escaping used by unit_quote()/build_unit()."""
+    value = re.sub(r"\\([\\\"n])",
+                   lambda m: "\n" if m.group(1) == "n" else m.group(1),
+                   value)
+    value = value.replace("%%", "%")
+    if exec_start:
+        value = value.replace("$$", "$")
+    return value
+
+
+def agent_arguments():
+    """Program arguments from the installed service file, or None."""
     try:
         if sys.platform == "darwin":
             with AGENT_PLIST.open("rb") as f:
-                args = plistlib.load(f)["ProgramArguments"]
-        else:
-            exec_line = re.search(r"^ExecStart=(.*)$", UNIT_PATH.read_text(),
-                                  re.MULTILINE)
-            args = re.findall(r'"((?:[^"\\]|\\.)*)"',
-                              exec_line.group(1) if exec_line else "")
-        return (args[args.index("--host") + 1],
-                int(args[args.index("--port") + 1]))
+                return plistlib.load(f)["ProgramArguments"]
+        exec_line = re.search(r"^ExecStart=(.*)$", UNIT_PATH.read_text(),
+                              re.MULTILINE)
+        if not exec_line:
+            return None
+        raw = re.findall(r'"((?:[^"\\]|\\.)*)"', exec_line.group(1))
+        return [_unit_unquote(a, exec_start=True) for a in raw]
     except (OSError, KeyError, ValueError, IndexError,
             plistlib.InvalidFileException):
+        return None
+
+
+def agent_option(flag, default=None):
+    args = agent_arguments()
+    if not args:
+        return default
+    try:
+        return args[args.index(flag) + 1]
+    except (ValueError, IndexError):
+        return default
+
+
+def agent_address():
+    """(host, port) from the installed service file, else the defaults."""
+    args = agent_arguments()
+    if not args:
         return DEFAULT_HOST, DEFAULT_PORT
+    try:
+        return (args[args.index("--host") + 1],
+                int(args[args.index("--port") + 1]))
+    except (ValueError, IndexError):
+        return DEFAULT_HOST, DEFAULT_PORT
+
+
+def installed_preset():
+    value = agent_option("--preset")
+    return Path(value).expanduser() if value else DEFAULT_PRESET
+
+
+def installed_fit_target():
+    value = agent_option("--fit-target")
+    try:
+        return int(value) if value is not None else DEFAULT_FIT_TARGET
+    except ValueError:
+        return DEFAULT_FIT_TARGET
 
 
 def router_target(ns):
@@ -227,6 +281,45 @@ def wait_healthy(host, port):
 def router_env():
     return {k: v for k, v in os.environ.items()
             if k.startswith(("LLAMA_", "HF_")) and k not in MODEL_ENV_VARS}
+
+
+def saved_router_env():
+    """Environment saved in the installed service file, if readable."""
+    try:
+        if sys.platform == "darwin":
+            with AGENT_PLIST.open("rb") as f:
+                env = plistlib.load(f).get("EnvironmentVariables", {})
+            return {str(k): str(v) for k, v in env.items()}
+        env = {}
+        for line in UNIT_PATH.read_text().splitlines():
+            if not line.startswith("Environment="):
+                continue
+            raw = line[len("Environment="):].strip()
+            tokens = re.findall(r'"((?:[^"\\]|\\.)*)"', raw)
+            if not tokens:
+                tokens = raw.split()
+            for token in tokens:
+                key, sep, value = token.partition("=")
+                if sep:
+                    env[key] = _unit_unquote(value)
+        return env
+    except (OSError, ValueError, AttributeError,
+            plistlib.InvalidFileException):
+        return {}
+
+
+def llama_api_key():
+    key = (os.environ.get("LLAMA_API_KEY")
+           or saved_router_env().get("LLAMA_API_KEY", ""))
+    return key.split(",")[0].strip()
+
+
+def hf_token():
+    for var in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"):
+        token = os.environ.get(var) or saved_router_env().get(var, "")
+        if token:
+            return token.strip()
+    return ""
 
 
 def write_private(path, data):
@@ -444,7 +537,7 @@ def print_models(ns):
         print(f"\nno router answering on http://{host}:{port}")
         return
     try:
-        data = http_json("GET", router_url(host, port, "/v1/models"), timeout=5)
+        data = router_request(host, port, "/v1/models", timeout=5)
         print(f"\nhttp://{host}:{port} models:")
         for m in data.get("data", []):
             status = (m.get("status") or {}).get("value", "?")
@@ -578,16 +671,29 @@ def read_gguf_metadata(path):
 # ---------------------------------------------------------------------------
 
 def hf_cache_dir():
-    env = os.environ.get("HF_HUB_CACHE")
-    if env:
-        return Path(env).expanduser()
+    """Cache directory using the same precedence as llama.cpp."""
+    for var in ("LLAMA_CACHE", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
+        value = os.environ.get(var)
+        if value:
+            return Path(value).expanduser()
+    hf_home = os.environ.get("HF_HOME")
+    if hf_home:
+        return Path(hf_home).expanduser() / "hub"
+    xdg_cache = os.environ.get("XDG_CACHE_HOME")
+    if xdg_cache:
+        return Path(xdg_cache).expanduser() / "huggingface" / "hub"
     return Path.home() / ".cache" / "huggingface" / "hub"
 
 
 def hf_siblings(repo):
     url = f"https://huggingface.co/api/models/{repo}"
+    headers = {"Accept": "application/json"}
+    token = hf_token()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     try:
-        with urllib.request.urlopen(url, timeout=15) as resp:
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=15) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
         return [s.get("rfilename", "") for s in data.get("siblings", [])]
     except Exception as exc:  # noqa: BLE001
@@ -606,20 +712,38 @@ def download_model(repo, quant, siblings):
         cmd.append("--dflash")
     # mmproj downloads automatically with -hf (unless --no-mmproj).
     print("running:", " ".join(cmd))
-    rc = run(cmd).returncode
+    try:
+        rc = run(cmd).returncode
+    except FileNotFoundError:
+        die("`llama` not found on PATH")
     if rc != 0:
         die(f"llama download failed with exit code {rc}")
 
 
-def _quant_of(filename):
-    stem = filename[:-5] if filename.lower().endswith(".gguf") else filename
-    stem = re.sub(r"-\d{5}-of-\d{5}$", "", stem)
-    m = re.search(r"[-_]([A-Za-z]{1,3}\d[0-9A-Za-z_]*)$", stem)
+_QUANT_TAG_RE = re.compile(r"(?:^|[-_.])([A-Za-z0-9_]*\d[A-Za-z0-9_]*)$")
+_PARENT_QUANT_RE = re.compile(r"^[A-Za-z0-9_]*\d[A-Za-z0-9_]*$")
+
+
+def _tag_from_name(name):
+    stem = re.sub(r"\.gguf$", "", name, flags=re.IGNORECASE)
+    stem = re.sub(r"-\d{5}-of-\d{5}$", "", stem, flags=re.IGNORECASE)
+    m = _QUANT_TAG_RE.search(stem)
     return m.group(1).upper() if m else None
 
 
+def _quant_of(relpath):
+    path = Path(relpath)
+    tag = _tag_from_name(path.name)
+    if tag:
+        return tag
+    for part in reversed(path.parts[:-1]):
+        if _PARENT_QUANT_RE.fullmatch(part):
+            return part.upper()
+    return None
+
+
 def _norm_tag(tag):
-    return re.sub(r"[-_]", "", tag).upper()
+    return re.sub(r"[-_.]", "", tag).upper()
 
 
 def find_snapshot_files(repo, quant):
@@ -631,32 +755,39 @@ def find_snapshot_files(repo, quant):
     snap_dirs = sorted((p for p in snapshots.iterdir() if p.is_dir()),
                        key=lambda p: p.stat().st_mtime, reverse=True)
     for snap in snap_dirs:
-        files = sorted(p.name for p in snap.iterdir() if p.is_file())
-        ggufs = [f for f in files if f.lower().endswith(".gguf")]
-        mains = [f for f in ggufs
-                 if not f.lower().startswith(SIDECAR_PREFIXES)]
+        ggufs = sorted(
+            (p.relative_to(snap) for p in snap.rglob("*")
+             if p.is_file() and p.name.lower().endswith(".gguf")),
+            key=lambda p: p.as_posix().lower())
+        mains = [rel for rel in ggufs
+                 if not rel.name.lower().startswith(SIDECAR_PREFIXES)]
         if not mains:
             continue
         if quant:
             want = _norm_tag(quant)
-            mains = [f for f in mains
-                     if _quant_of(f) and _norm_tag(_quant_of(f)) == want]
+            mains = [rel for rel in mains
+                     if _quant_of(rel)
+                     and _norm_tag(_quant_of(rel)) == want]
             if not mains:
                 continue
-        elif len({_quant_of(f) for f in mains}) > 1:
+        elif len({_quant_of(rel) for rel in mains}) > 1:
             die(f"multiple quantizations cached for {repo}; "
-                "specify one as {org}/{repo}:{{QUANT}}")
-        main_name = sorted(mains)[0]
+                f"specify one as {repo}:<QUANT>")
+        main_rel = sorted(mains, key=lambda p: p.as_posix().lower())[0]
+
+        def sidecar(prefix):
+            for rel in ggufs:
+                if rel.name.lower().startswith(prefix):
+                    return snap / rel
+            return None
+
         return {
             "snapshot": snap,
-            "main": snap / main_name,
-            "tag": _quant_of(main_name),
-            "mmproj": next((snap / f for f in ggufs
-                            if f.lower().startswith("mmproj")), None),
-            "dflash": next((snap / f for f in ggufs
-                            if f.lower().startswith("dflash-")), None),
-            "mtp": next((snap / f for f in ggufs
-                        if f.lower().startswith("mtp-")), None),
+            "main": snap / main_rel,
+            "tag": _quant_of(main_rel),
+            "mmproj": sidecar("mmproj"),
+            "dflash": sidecar("dflash-"),
+            "mtp": sidecar("mtp-"),
         }
     die(f"no cached GGUF for {repo}" + (f":{quant}" if quant else "")
         + " — download it first (drop --skip-download)")
@@ -668,10 +799,18 @@ def find_snapshot_files(repo, quant):
 
 def probe_fit_mib(model_path, ctx):
     """Total MiB estimated by `llama fit-params` at a given ctx, all devices."""
-    proc = subprocess.run(
-        ["llama", "fit-params", "-m", str(model_path), "-c", str(ctx),
-         "-fitp", "on"],
-        capture_output=True, text=True, timeout=180, check=False)
+    try:
+        proc = subprocess.run(
+            ["llama", "fit-params", "-m", str(model_path), "-c", str(ctx),
+             "-fitp", "on"],
+            capture_output=True, text=True, timeout=180, check=False)
+    except FileNotFoundError:
+        die("`llama` not found on PATH")
+    except subprocess.TimeoutExpired:
+        die(f"fit-params probe timed out after 180s for {model_path} "
+            f"at ctx={ctx}")
+    except OSError as exc:
+        die(f"could not run `llama fit-params`: {exc}")
     total = 0
     found = False
     for line in proc.stdout.splitlines():
@@ -709,10 +848,56 @@ def _sysctl_memsize_bytes():
         return None
 
 
-def working_set_mib(host, port):
-    """Apple Metal working set if a router is up; else ~75% of RAM estimate."""
+def _proc_meminfo_bytes():
     try:
-        data = http_json("GET", router_url(host, port, "/v1/models"), timeout=5)
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def _total_ram_bytes():
+    ram = _proc_meminfo_bytes() if sys.platform.startswith("linux") else None
+    return ram if ram else _sysctl_memsize_bytes()
+
+
+def _linux_vram_mib():
+    """Largest discrete GPU's total VRAM in MiB, or None."""
+    totals = []
+    if shutil.which("nvidia-smi"):
+        try:
+            proc = subprocess.run(
+                ["nvidia-smi", "--query-gpu=memory.total",
+                 "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, timeout=10, check=False)
+            if proc.returncode == 0:
+                for line in proc.stdout.splitlines():
+                    value = line.strip()
+                    if value.isdigit():
+                        totals.append(float(value))
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+    # AMD/DRM exposes dedicated VRAM in sysfs (bytes). Ignore tiny carveouts
+    # reported by integrated GPUs/APUs so they fall back to shared RAM.
+    for path in sorted(Path("/sys/class/drm").glob(
+            "card*/device/mem_info_vram_total")):
+        try:
+            value = int(path.read_text().strip())
+        except (OSError, ValueError):
+            continue
+        if value >= 1024 ** 3:
+            totals.append(value / 1024 / 1024)
+    return max(totals) if totals else None
+
+
+def working_set_mib(host, port):
+    """Router device memory if available; else VRAM on a Linux dGPU, else
+    ~75% of system RAM."""
+    try:
+        data = router_request(host, port, "/v1/models", timeout=5)
         totals = []
         for m in data.get("data", []):
             for key in ("min", "max", "effective"):
@@ -724,15 +909,23 @@ def working_set_mib(host, port):
             return max(totals) / 1024 / 1024, "router memory measurement"
     except Exception:  # noqa: BLE001
         pass
-    ram = _sysctl_memsize_bytes()
+    if sys.platform.startswith("linux"):
+        vram = _linux_vram_mib()
+        if vram:
+            return vram, "VRAM total (discrete GPU estimate)"
+    ram = _total_ram_bytes()
     if ram:
-        return ram * 0.75 / 1024 / 1024, "75% of hw.memsize (estimate)"
-    die("cannot determine device memory budget (sysctl hw.memsize failed)")
+        source = ("75% of /proc/meminfo MemTotal (estimate)"
+                  if sys.platform.startswith("linux")
+                  else "75% of hw.memsize (estimate)")
+        return ram * 0.75 / 1024 / 1024, source
+    die("cannot determine device memory budget "
+        "(no router measurement and RAM probe failed)")
 
 
 def memory_budget_mib(host, port, fit_target_mib):
     ws_mib, ws_src = working_set_mib(host, port)
-    ram = _sysctl_memsize_bytes()
+    ram = _total_ram_bytes()
     ram_mib = ram / 1024 / 1024 if ram else ws_mib + OS_FLOOR_MIB + 1
     budget = min(ws_mib - fit_target_mib, ram_mib - OS_FLOOR_MIB)
     print(f"memory budget: {budget:.0f} MiB "
@@ -747,14 +940,17 @@ def est_mib(resident_mib, per_1k_mib, ctx):
 
 def choose_ctx(resident_mib, per_1k_mib, native_ctx, budget_mib,
                want_ctx, largest):
-    cap = None
+    tiers = list(CTX_TIERS)
+    if native_ctx is not None:
+        tiers = [t for t in tiers if t <= native_ctx]
+        if not tiers or native_ctx < tiers[0]:
+            tiers.insert(0, native_ctx)
     if largest:
         ceiling = native_ctx or CTX_TIERS[-1]
     else:
-        ceiling = min(native_ctx or DEFAULT_CTX_CAP, DEFAULT_CTX_CAP) \
-            if native_ctx else DEFAULT_CTX_CAP
+        ceiling = min(native_ctx or DEFAULT_CTX_CAP, DEFAULT_CTX_CAP)
     fits = []
-    for tier in CTX_TIERS:
+    for tier in tiers:
         est = est_mib(resident_mib, per_1k_mib, tier)
         ok = est <= budget_mib and (native_ctx is None or tier <= native_ctx)
         print(f"  ctx {tier:>7}: est {est:7.0f} MiB {'OK' if ok else '--'}")
@@ -770,9 +966,10 @@ def choose_ctx(resident_mib, per_1k_mib, native_ctx, budget_mib,
         return want_ctx
     candidates = [t for t in fits if t <= ceiling] or fits
     if not candidates:
-        print("warning: no tier fits the budget; falling back to 4096",
+        fallback = min(4096, native_ctx) if native_ctx else 4096
+        print(f"warning: no tier fits the budget; falling back to {fallback}",
               file=sys.stderr)
-        return 4096
+        return fallback
     return candidates[-1]
 
 
@@ -781,10 +978,23 @@ def choose_ctx(resident_mib, per_1k_mib, native_ctx, budget_mib,
 # ---------------------------------------------------------------------------
 
 _HEADER_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+GLOBAL_SECTION = "*"
+
+
+def _is_trivia(line):
+    stripped = line.strip()
+    return not stripped or stripped.startswith(("#", ";"))
 
 
 def section_names(lines):
-    return [m.group(1).strip() for m in map(_HEADER_RE.match, lines) if m]
+    names = []
+    for line in lines:
+        m = _HEADER_RE.match(line)
+        if m:
+            name = m.group(1).strip()
+            if name != GLOBAL_SECTION:
+                names.append(name)
+    return names
 
 
 def read_preset_lines(path):
@@ -811,6 +1021,8 @@ def append_section(path, model_id, section_text):
 
 
 def remove_section(path, model_id):
+    if model_id == GLOBAL_SECTION:
+        die("the global [*] section cannot be removed")
     lines = read_preset_lines(path)
     start = None
     for i, line in enumerate(lines):
@@ -825,7 +1037,14 @@ def remove_section(path, model_id):
         if _HEADER_RE.match(lines[i]):
             end = i
             break
-    del lines[start:end]
+    # Comments/blank lines directly above the next section belong to it.
+    keep_from = end
+    while keep_from > start + 1 and _is_trivia(lines[keep_from - 1]):
+        keep_from -= 1
+    del lines[start:keep_from]
+    if start == 0:
+        while lines and not lines[0].strip():
+            lines.pop(0)
     while lines and lines[-1].strip() == "":
         lines.pop()
     write_preset_lines(path, lines)
@@ -856,6 +1075,35 @@ def build_section(model_id, ctx, draft, found, explicit):
 # add command
 # ---------------------------------------------------------------------------
 
+def _sidecar_weights_mib(found):
+    total = 0
+    for label in ("mmproj", "dflash", "mtp"):
+        path = found.get(label)
+        if path:
+            try:
+                total += path.stat().st_size
+            except OSError:
+                pass
+    return total / 1024 / 1024
+
+
+def _existing_section_for(path, repo, quant):
+    want = _norm_tag(quant)
+    for name in section_names(read_preset_lines(path)):
+        if ":" not in name:
+            continue
+        name_repo, name_quant = name.rsplit(":", 1)
+        if name_repo == repo and _norm_tag(name_quant) == want:
+            return name
+    return None
+
+
+def _ensure_section_absent(path, model_id):
+    if model_id in section_names(read_preset_lines(path)):
+        die(f"[{model_id}] already exists in {path}; "
+            "edit the section manually")
+
+
 def cmd_add(ns):
     arg = ns.model
     if ":" in arg:
@@ -864,6 +1112,19 @@ def cmd_add(ns):
         repo, quant = arg, None
     if "/" not in repo:
         die(f"expected <org/repo[:quant]>, got {arg!r}")
+
+    preset = (Path(ns.preset).expanduser() if ns.preset
+              else installed_preset())
+    fit_target_mib = (ns.fit_target_mib if ns.fit_target_mib is not None
+                      else installed_fit_target())
+
+    if quant:
+        duplicate = _existing_section_for(preset, repo, quant)
+        if duplicate:
+            die(f"[{duplicate}] already exists in {preset}; "
+                "edit the section manually")
+    if not shutil.which("llama"):
+        die("`llama` not found on PATH")
 
     siblings = []
     if not ns.skip_download:
@@ -876,6 +1137,7 @@ def cmd_add(ns):
         die(f"could not derive quant tag from {found['main'].name}; "
             "pass the model as <org/repo:QUANT>")
     model_id = f"{repo}:{tag}"
+    _ensure_section_absent(preset, model_id)
     print(f"found: {found['main']}")
     for label in ("mmproj", "dflash", "mtp"):
         if found[label]:
@@ -895,11 +1157,13 @@ def cmd_add(ns):
         print(f"draft head: {draft}")
 
     resident, per_1k, lo, hi = affine_memory(found["main"], native_ctx)
+    sidecar_mib = _sidecar_weights_mib(found)
+    resident += sidecar_mib
     print(f"memory probe ({lo}/{hi} tok): resident {resident:.0f} MiB, "
           f"KV {per_1k:.0f} MiB per 1k tokens "
-          "(sidecar weights not included)")
+          f"(includes {sidecar_mib:.0f} MiB sidecar weights)")
     host, port = router_target(ns)
-    budget = memory_budget_mib(host, port, ns.fit_target_mib)
+    budget = memory_budget_mib(host, port, fit_target_mib)
     ctx = choose_ctx(resident, per_1k, native_ctx, budget, ns.ctx, ns.largest)
 
     section = build_section(model_id, ctx, draft, found, ns.explicit_paths)
@@ -908,7 +1172,6 @@ def cmd_add(ns):
     if ns.dry_run:
         print("dry-run: nothing written")
         return 0
-    preset = Path(ns.preset).expanduser()
     append_section(preset, model_id, section)
     if router_healthy(host, port):
         reload_router(host, port)
@@ -924,16 +1187,9 @@ def cmd_add(ns):
 
 def router_api(host, port, path, payload=None, timeout=30):
     """GET, or POST when a payload is given. Exits with the router's error."""
-    headers = {"Content-Type": "application/json"}
-    key = os.environ.get("LLAMA_API_KEY", "").split(",")[0]
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
-    data = None if payload is None else json.dumps(payload).encode()
-    req = urllib.request.Request(router_url(host, port, path), data=data,
-                                 headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8", "replace"))
+        return router_request(host, port, path, payload=payload,
+                              timeout=timeout)
     except urllib.error.HTTPError as exc:
         die(f"router returned HTTP {exc.code}: "
             f"{exc.read().decode('utf-8', 'replace').strip()}")
@@ -1011,7 +1267,7 @@ def resolve_preset_model_id(preset, supplied_name):
 
 def router_model_statuses(host, port):
     """Map registered router model IDs to their status values."""
-    data = http_json("GET", router_url(host, port, "/v1/models"), timeout=5)
+    data = router_request(host, port, "/v1/models", timeout=5)
     models = data.get("data")
     if not isinstance(models, list):
         die("router returned an unexpected /v1/models response (missing data list)")
@@ -1108,9 +1364,7 @@ def main(argv=None):
     p_init = ps_sub.add_parser("init", help="install the LaunchAgent or systemd unit")
     add_service_start_options(p_init)
     for name in ("start", "stop", "restart"):
-        q = ps_sub.add_parser(name)
-        q.add_argument("--host", default=DEFAULT_HOST)
-        q.add_argument("--port", type=int, default=DEFAULT_PORT)
+        ps_sub.add_parser(name)
     p_status = ps_sub.add_parser("status")
     p_status.add_argument("--host", default=None)
     p_status.add_argument("--port", type=int, default=None)
@@ -1125,10 +1379,14 @@ def main(argv=None):
                     help="pin this ctx-size instead of auto-detecting")
     pa.add_argument("--largest", action="store_true",
                     help="pick the largest tier that fits (default: cap at 32k)")
-    pa.add_argument("--preset", default=str(DEFAULT_PRESET))
+    pa.add_argument("--preset", default=None,
+                    help="models preset file (default: installed service "
+                         f"preset, else {DEFAULT_PRESET})")
     pa.add_argument("--host", default=None)
     pa.add_argument("--port", type=int, default=None)
-    pa.add_argument("--fit-target-mib", type=int, default=DEFAULT_FIT_TARGET)
+    pa.add_argument("--fit-target-mib", type=int, default=None,
+                    help="memory budget margin (default: installed service "
+                         f"--fit-target, else {DEFAULT_FIT_TARGET})")
     pa.add_argument("--skip-download", action="store_true",
                     help="only detect parameters for an already-cached model")
     pa.add_argument("--dry-run", action="store_true",

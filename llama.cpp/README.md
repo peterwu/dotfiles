@@ -23,7 +23,10 @@ the dotfiles directory at runtime:
 - Linux service: systemd user unit `llamactl-router.service` at
   `${XDG_CONFIG_HOME:-~/.config}/systemd/user/llamactl-router.service`,
   logged via `journalctl --user -u llamactl-router.service`
-- Model weights: `~/.cache/huggingface/hub/` (override with `HF_HUB_CACHE`)
+- Model cache: `LLAMA_CACHE`, then `HF_HUB_CACHE`, then
+  `HUGGINGFACE_HUB_CACHE`, then `$HF_HOME/hub`, then
+  `$XDG_CACHE_HOME/huggingface/hub`, else `~/.cache/huggingface/hub/`
+  (the same precedence llama.cpp uses).
 
 `~/.config/llama.cpp/` belongs to the legacy `llama service` daemon;
 `llamactl` stops that daemon when it finds it, but otherwise does not use
@@ -66,12 +69,11 @@ llamactl service stop      # stop the router (and any legacy llama service)
 
 Notes:
 
-- Re-run `service init` to change configuration; `start` and `restart` use
-  the arguments saved in the plist/unit. `start`, `stop`, and `restart`
-  accept `--host`/`--port` on the CLI, but the service address comes from
-  the installed configuration. `status` and all `model` commands can
-  override the router address with `--host`/`--port` (defaulting to the
-  installed service address, else `127.0.0.1:9931`).
+- Re-run `service init` to change configuration; `start`, `stop`, and
+  `restart` use the arguments saved in the plist/unit and do not take
+  `--host`/`--port`. `status` and all `model` commands can override the
+  router address with `--host`/`--port` (defaulting to the installed
+  service address, else `127.0.0.1:9931`).
 - `service init` on macOS unloads an existing agent, writes the plist, and
   loads it (without starting the router). On Linux it stops an existing
   unit, writes the unit file, and runs `systemctl --user daemon-reload`.
@@ -95,6 +97,9 @@ Notes:
   `LLAMA_ARG_MODEL_URL`, `LLAMA_ARG_HF_REPO`, and
   `LLAMA_ARG_DOCKER_REPO`. The files are written mode `0600` because they
   may contain secrets. Re-run `init` after changing these variables.
+  `llamactl` reads `LLAMA_API_KEY` (and `HF_TOKEN`) from the current
+  environment first, falling back to the value saved in the installed
+  service file.
 
 ## The preset (`models.ini`)
 
@@ -112,6 +117,13 @@ spec-draft-n-max = 3
 [ggml-org/Qwen2.5-Coder-7B-Q8_0-GGUF:Q8_0]
 ctx-size = 8192
 ```
+
+A `[*]` section is llama.cpp's global defaults section: `llamactl` keeps
+it in place and does not treat it as a model (it is not listed as a model
+or removable). Comment lines (`#` or `;`) are never treated as section
+content; removing a section preserves comments (and blank lines) directly
+above the following section, so a comment attached to `[c/d]` stays with
+`[c/d]` when `[a/b]` is removed.
 
 If you prefer belt-and-braces, add explicit `model =`, `mmproj =`, and
 `spec-draft-model =` absolute paths (`llamactl model add --explicit-paths`
@@ -140,9 +152,11 @@ llamactl model list
 llamactl model remove Qwen2.5-Coder
 ```
 
-Other `model add` options: `--fit-target-mib` (default `1024`, memory budget
-margin), `--preset` (default `~/.config/llama/models.ini`), and
-`--host`/`--port` (router address used for memory measurements and reload).
+Other `model add` options: `--fit-target-mib` (memory budget margin;
+defaults to the installed service's `--fit-target`, else `1024`),
+`--preset` (defaults to the installed service's `--preset`, else
+`~/.config/llama/models.ini`), and `--host`/`--port` (router address used
+for memory measurements and reload).
 
 `model list` reads the preset (default `~/.config/llama/models.ini`,
 override with `--preset`) and queries the router for each section's status.
@@ -159,29 +173,37 @@ HF cache; nothing is deleted.
 How detection works (mirrors what Llama.app did):
 
 1. **Download / inventory**: runs `llama download -hf <repo>[:quant]`, adding
-   `--mtp`/`--dflash` when the HF repo lists matching `mtp-*`/`dflash-*`
-   files (`mmproj` downloads automatically). It then looks in the newest HF
-   cache snapshot with a GGUF: main GGUF (+shards), `mmproj-*` projector,
-   and `mtp-*`/`dflash-*` draft sidecars (`eagle3-*` is ignored as a main
-   file). Quant tag is parsed from the filename; if several quantizations
-   are cached and none is specified, it errors.
+   `--mtp`/`--dflash` when the HF repo API lists matching `mtp-*`/`dflash-*`
+   files (`mmproj` downloads automatically, and `HF_TOKEN` is sent for
+   gated/private repos). It then looks recursively in the newest HF cache
+   snapshot with a GGUF (including quant subfolders): main GGUF (+shards),
+   `mmproj-*` projector, and `mtp-*`/`dflash-*` draft sidecars (`eagle3-*`
+   is ignored as a main file). Quant tag is parsed from the filename or a
+   quant-named parent folder, with `-`, `_`, or `.` separators (for example
+   `Q4_K_M` or `mxfp4`); if several quantizations are cached and none is
+   specified, it errors.
 2. **GGUF header** is read by a small built-in parser (GGUF v2/v3, scalar
    metadata): `{arch}.context_length` gives the trained context ceiling
    (falling back to any `*.context_length` key, then 131072); draft/MTP-related
    key names reveal an embedded draft head.
 3. **Memory probes**: runs `llama fit-params -m <gguf> -c <ctx> -fitp on`
    at 4096 tokens and at `min(131072, native_ctx)` tokens, fitting
-   `mem(ctx) = resident + MiB-per-1k·ctx`. Sidecar weights are not in this
-   estimate; the fit-target margin absorbs them.
+   `mem(ctx) = resident + MiB-per-1k·ctx`. File sizes of cached `mmproj`
+   and draft sidecar weights are added to the resident estimate; sidecar
+   runtime overhead is covered by `--fit-target`.
 4. **Budget**: `min(working_set − fit-target, RAM − 4096 MiB)`. Working set
-   comes from the running router's memory measurements if available, else
-   75% of `sysctl -n hw.memsize`.
+   comes from the running router's memory measurements if available.
+   Otherwise on macOS it is 75% of `sysctl -n hw.memsize`; on Linux it uses
+   detected discrete-GPU VRAM (`nvidia-smi` or DRM sysfs) when present,
+   else 75% of `/proc/meminfo` `MemTotal`.
 5. **Ctx tier**: powers of two from 4096 up to the native ceiling that fit
-   the budget; default prefers the largest ≤ 32k (if no fitting tier is
-   within that cap, uses a larger fitting tier; if none fit at all, falls
-   back to 4096 with a warning), `--largest` removes the 32k preference,
-   and `--ctx` pins an exact value (errors above native context, warns if
-   estimated over budget). It prints the estimate for every tier.
+   the budget (using the native value itself if it is below 4096); default
+   prefers the largest ≤ 32k (if no fitting tier is within that cap, uses a
+   larger fitting tier; if none fit at all, falls back to 4096 or the
+   native context if smaller, with a warning), `--largest` removes the 32k
+   preference, and `--ctx` pins an exact value (errors above native
+   context, warns if estimated over budget). It prints the estimate for
+   every tier.
 6. **Draft wiring**: `dflash-*` present → `spec-type=draft-dflash`,
    `spec-draft-n-max=7`; else `mtp-*` present or embedded →
    `spec-type=draft-mtp`, `spec-draft-n-max=3`. With `--explicit-paths`,
@@ -219,9 +241,12 @@ and the first size marker (`-7B`, `-35B`, …) and everything after it, e.g.
 list all matches; unknown names list available models.
 
 Models are resolved via `/v1/models`; `load` returns once accepted while
-`unload` waits (`?wait=1`, up to 600s). If `LLAMA_API_KEY` is set, its
-first comma-separated value is sent as a Bearer token. Host/port default to
-the installed service address and can be overridden with `--host`/`--port`.
+`unload` waits (`?wait=1`, up to 600s). All router requests from
+`llamactl` (`status`, `model list`, memory probes, reloads, and
+`load`/`unload`) send the first comma-separated value of `LLAMA_API_KEY`
+as a Bearer token when it is set; the key is read from the environment,
+falling back to the installed service plist/unit. Host/port default to the
+installed service address and can be overridden with `--host`/`--port`.
 These commands do not modify the preset. The underlying API is
 `POST /models/load` / `POST /models/unload` with `{"model": "<id>"}`.
 
@@ -229,8 +254,8 @@ These commands do not modify the preset. The underlying API is
 
 ```sh
 llamactl service status
-curl -s localhost:9931/v1/models | python3 -m json.tool   # ids, source=preset, memory
-curl -s 'localhost:9931/props?model=<id>' | python3 -m json.tool  # effective n_ctx, modalities
+curl -s -H "Authorization: Bearer $LLAMA_API_KEY" localhost:9931/v1/models | python3 -m json.tool   # ids, source=preset, memory
+curl -s -H "Authorization: Bearer $LLAMA_API_KEY" 'localhost:9931/props?model=<id>' | python3 -m json.tool  # effective n_ctx, modalities
 tail -f ~/Library/Logs/llamactl/router.log                 # macOS: spawns, mmproj/draft loading
 journalctl --user -u llamactl-router.service -f           # Linux
 ```
@@ -247,10 +272,12 @@ journalctl --user -u llamactl-router.service -f           # Linux
 - **Draft model not used** — check the log for `loading draft model …`.
   `--spec-default` alone does not attach an MTP head; the preset needs
   `spec-type = draft-mtp` (auto-resolved from the cached `mtp-*.gguf`).
-- **Two models won't stay loaded together** — by design on a ~16 GB Mac:
-  `--models-max 0` allows it, but the memory margin evicts the idle model
-  (LRU) when the second loads. Lowering `ctx-size` frees KV memory
-  (~57 KB/token for Qwen2.5-Coder-7B) but won't make Gemma+Qwen co-resident.
+- **Two models won't stay loaded together** — on my ~16 GB Mac (these
+  specific numbers are hardware-specific; other machines may differ) this
+  is by design: `--models-max 0` allows it, but the memory margin evicts
+  the idle model (LRU) when the second loads. Lowering `ctx-size` frees KV
+  memory (~57 KB/token for Qwen2.5-Coder-7B) but won't make Gemma+Qwen
+  co-resident.
 - **`llamactl service start` says the port is already in use** — another
   process (including a legacy `llama service` daemon) is holding the port;
   check `lsof -i :9931`. `start`/`stop` already attempt `llama service
