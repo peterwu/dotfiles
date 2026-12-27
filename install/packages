@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Install the baseline package set for this OS, per packages.ini.
+
+packages.ini holds one section per OS; the section name must match the
+detected OS id: macos on Darwin, or the ID= from /etc/os-release on
+Linux (e.g. fedora). Each section lists one bare package per line,
+installed in a single call:
+
+  macOS    brew install <packages>
+  Linux    dnf install --yes <packages>
+
+Linux installs must run as root (sudo or doas); a dry run needs
+neither root nor a working package manager.
+
+Usage:
+  packages        Install every package of this OS's section.
+  packages -n     Print the package manager command without running it.
+  packages -h     Show this help message and exit.
+"""
+import argparse
+import configparser
+import os
+import platform
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+INI = Path(__file__).resolve().parent / "packages.ini"
+
+
+class CaseParser(configparser.ConfigParser):
+    def optionxform(self, optionstr: str) -> str:
+        return optionstr  # keep package names case-sensitive
+
+
+def read_ini():
+    """Return the packages.ini parser next to this script."""
+    if not INI.is_file():
+        sys.exit(f"no {INI}")
+    parser = CaseParser(allow_no_value=True, interpolation=None)
+    try:
+        with INI.open(encoding="utf-8") as f:
+            parser.read_file(f)
+    except configparser.Error as e:
+        sys.exit(f"{INI}: {e}")
+    return parser
+
+
+def os_id():
+    """The ini section for this machine: macos or an os-release ID."""
+    system = platform.system()
+    if system == "Darwin":
+        return "macos"
+    if system != "Linux":
+        sys.exit(f"unsupported OS: {system}")
+    try:
+        lines = Path("/etc/os-release").read_text(encoding="utf-8").splitlines()
+    except OSError as e:
+        sys.exit(f"cannot read /etc/os-release: {e}")
+    for line in lines:
+        key, sep, value = line.partition("=")
+        if sep and key == "ID":
+            return value.strip().strip('"').lower()
+    sys.exit("/etc/os-release: no ID= line")
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("-n", "--dry-run", action="store_true",
+                    help="print the command without running it")
+    args = ap.parse_args()
+
+    parser = read_ini()
+    section = os_id()
+    if section not in parser.sections():
+        available = ", ".join(parser.sections()) or "none"
+        sys.exit(f"{INI}: no [{section}] section; available: {available}")
+    packages = parser.options(section)
+    if not packages:
+        sys.exit(f"{INI}: [{section}] lists no packages")
+
+    if platform.system() == "Darwin":
+        cmd = ["brew", "install", *packages]
+    else:
+        cmd = ["dnf", "install", "--yes", *packages]
+        if not args.dry_run and os.geteuid() != 0:
+            sys.exit("dnf install needs root; rerun with sudo or doas")
+    if shutil.which(cmd[0]) is None:
+        sys.exit(f"{cmd[0]} not found")
+
+    print(shlex.join(cmd))
+    if args.dry_run:
+        return
+    result = subprocess.run(cmd)
+    if result.returncode != 0:
+        sys.exit(f"{shlex.join(cmd)} failed with exit code {result.returncode}")
+
+
+if __name__ == "__main__":
+    main()
