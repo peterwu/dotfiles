@@ -1,176 +1,205 @@
-#!/usr/bin/env bash
-#! This is a bash script that executes itself as a vimscript to do its work
+#!/usr/bin/env python3
+"""Print files with the current Vim syntax colors, when stdout is a terminal."""
+import getopt
+import json
+import os
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
 
-: if 0
-  tmpfile=$(mktemp -t vimcat.XXXXXXXX)
-  exec 9<>"$tmpfile"
-  rm "$tmpfile"
+SCRIPT = r"""
+vim9script
+const reset = "\e[0m"
 
-  /usr/bin/vim -eNRXZ "$@"                     \
-               -c "source $0"                  \
-               -c "visual"                     \
-               -c "bufdo call AnsiHighlight()" \
-               -c "qa!" &>/dev/null
-
-  cat <&9
-  exec 9<&-
-  exit
-: endif
-
-" AnsiHighlight: Allows for marking up a file, using ANSI color escapes when
-" the syntax changes colors, for easy, faithful reproduction.
-" Author: Matthew Wozniski (mjw@drexel.edu)
-" Date: Fri, 01 Aug 2008 05:22:55 -0400
-" Version: 1.0 FIXME
-" History: FIXME see :help marklines-history
-" License: BSD. Completely open source, but I would like to be
-" credited if you use some of this code elsewhere.
-
-" Copyright (c) 2008, Matthew J. Wozniski {{{1
-" All rights reserved.
-"
-" Redistribution and use in source and binary forms, with or without
-" modification, are permitted provided that the following conditions are met:
-" * Redistributions of source code must retain the above copyright
-" notice, this list of conditions and the following disclaimer.
-" * Redistributions in binary form must reproduce the above copyright
-" notice, this list of conditions and the following disclaimer in the
-" documentation and/or other materials provided with the distribution.
-" * The names of the contributors may not be used to endorse or promote
-" products derived from this software without specific prior written
-" permission.
-"
-" THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDER ``AS IS'' AND ANY
-" EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
-" WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-" DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY
-" DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
-" (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
-" LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
-" ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-" (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-" SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-let s:type = 'cterm'
-if &t_Co == 0
-  let s:type = 'term'
-endif
-
-" Converts info for a highlight group to a string of ANSI color escapes {{{1
-function! s:GroupToAnsi(groupnum)
-  if ! exists("s:ansicache")
-    let s:ansicache = {}
-  endif
-
-  let groupnum = a:groupnum
-
-  if groupnum == 0
-    let groupnum = hlID('Normal')
-  endif
-
-  if has_key(s:ansicache, groupnum)
-    return s:ansicache[groupnum]
-  endif
-
-  let fg = synIDattr(groupnum, 'fg', s:type)
-  let bg = synIDattr(groupnum, 'bg', s:type)
-  let rv = synIDattr(groupnum, 'reverse', s:type)
-  let bd = synIDattr(groupnum, 'bold', s:type)
-  let bg = 0
-
-  " FIXME other attributes?
-
-  if rv == "" || rv == -1
-    let rv = 0
-  endif
-
-  if bd == "" || bd == -1
-    let bd = 0
-  endif
-
-  if rv
-    let temp = bg
-    let bg = fg
-    let fg = temp
-  endif
-
-  if fg >= 8 && fg < 16
-    let fg -= 8
-    let bd = 1
-  endif
-
-  if fg == "" || fg == -1
-    unlet fg
-  endif
-
-  if !exists('fg') && !groupnum == hlID('Normal')
-    let fg = synIDattr(hlID('Normal'), 'fg', s:type)
-    if fg == "" || fg == -1
-      unlet fg
-    endif
-  endif
-
-  if bg == "" || bg == -1
-    unlet bg
-  endif
-
-  if !exists('bg') && !groupnum == hlID('Normal')
-    let bg = synIDattr(hlID('Normal'), 'bg', s:type)
-    if bg == "" || bg == -1
-      unlet bg
-    endif
-  endif
-
-  let retv = "\<Esc>[0"
-
-  if bd
-    let retv .= ";1"
-  endif
-
-  if exists('fg') && fg < 8
-    let retv .= ";3" . fg
-  elseif exists('fg')
-    let retv .= ";38;5;" . fg
-  endif
-
-  if exists('bg') && bg < 8
-    let retv .= ";4" . bg
-  elseif exists('bg')
-    let retv .= ";48;5;" . bg
-  endif
-
-  let retv .= "m"
-
-  let s:ansicache[groupnum] = retv
-
-  return retv
-endfunction
-
-function! AnsiHighlight()
-  let retv = []
-
-  for lnum in range(1, line('$'))
-    let last = hlID('Normal')
-    let output = s:GroupToAnsi(last) . "\<Esc>[K" " Clear to right
-
-    " Hopefully fix highlighting sync issues
-    execute "normal! " . lnum . "G$"
-
-    let line = getline(lnum)
-
-    for cnum in range(1, col('.'))
-      if synIDtrans(synID(lnum, cnum, 1)) != last
-        let last = synIDtrans(synID(lnum, cnum, 1))
-        let output .= s:GroupToAnsi(last)
-      endif
-
-      let output .= matchstr(line, '\%(\zs.\)\{'.cnum.'}')
+def Style(id: number): string
+    var codes: list<string> = []
+    const mode = &termguicolors ? 'gui' : 'cterm'
+    for [key, code] in items({bold: '1', italic: '3', underline: '4',
+                              reverse: '7', strikethrough: '9'})
+        if synIDattr(id, key, mode) == '1'
+            add(codes, code)
+        endif
     endfor
-    let retv += [output]
-  endfor
+    for [key, code] in items({fg: '38', bg: '48'})
+        const rgb = synIDattr(id, key .. '#', 'gui')
+        const index = synIDattr(id, key, 'cterm')
+        if &termguicolors && rgb =~ '^#\x\{6}$'
+            const values = mapnew([1, 3, 5],
+                (_, i) => str2nr(rgb[i : i + 1], 16))
+            add(codes, code .. ';2;' .. join(values, ';'))
+        elseif index =~ '^\d\+$'
+            add(codes, code .. ';5;' .. index)
+        endif
+    endfor
+    return empty(codes) ? '' : "\e[" .. join(codes, ';') .. 'm'
+enddef
 
-  " Reset the colors to default after displaying the file
-  let retv[-1] .= "\<Esc>[0m"
+def Render(target: string)
+    var styles = {0: ''}
+    var lines: list<string> = []
+    const cr = &fileformat == 'dos' ? "\r" : ''
+    for n in range(1, line('$'))
+        const text = getline(n)
+        var start = 0
+        var current = ''
+        var output = ''
+        for i in range(strlen(text))
+            const id = synIDtrans(synID(n, i + 1, 1))
+            if !has_key(styles, id)
+                styles[id] = Style(id)
+            endif
+            if styles[id] != current
+                output ..= strpart(text, start, i - start)
+                if current != ''
+                    output ..= reset
+                endif
+                current = styles[id]
+                output ..= current
+                start = i
+            endif
+        endfor
+        output ..= strpart(text, start) .. (current == '' ? '' : reset)
+        add(lines, output .. (n < line('$') || &endofline ? cr : ''))
+    endfor
+    writefile(lines, target, &endofline ? '' : 'b')
+enddef
 
-  return writefile(retv, '/dev/fd/9')
-endfunction
+set nomodeline noswapfile noundofile
+if !exists('g:syntax_on')
+    syntax enable
+endif
+for job in json_decode(readfile($VIMCAT_LIST)[0])
+    try
+        set nomodeline
+        execute 'edit! ' .. fnameescape(job[0])
+        if !empty(&syntax) && !&binary
+            Render(job[1])
+        endif
+    catch
+        # Leave this operand to GNU cat if highlighting fails.
+    endtry
+endfor
+noautocmd qall!
+"""
+
+SGR = re.compile(rb'\x1b\[[0-9;]*m')
+MODES = ('auto', 'always', 'never')
+OPTIONS = ['number', 'number-nonblank', 'squeeze-blank']
+
+
+def arguments(args):
+    mode = 'auto'
+    rest = []
+    for i, arg in enumerate(args):
+        if arg == '--':
+            rest.extend(args[i:])
+            break
+        if arg.startswith('--color='):
+            mode = arg.split('=', 1)[1]
+            if mode not in MODES:
+                sys.exit('vimcat: --color requires auto, always or never')
+        else:
+            rest.append(arg)
+    return mode, rest
+
+
+def cat_binary() -> str:
+    found = shutil.which('cat')
+    if not found or os.path.realpath(found) == os.path.realpath(__file__):
+        sys.exit('vimcat: cat not found in PATH')
+    return found
+
+
+def run_cat(args):
+    os.execv(cat_binary(), ['cat', *args])
+
+
+def eligible(path, output):
+    try:
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode) or not info.st_size:
+            return False
+        if os.path.samestat(info, output):
+            return False
+        name = str(path)
+        if not name.isprintable():
+            return False
+        with path.open('rb') as stream:
+            return b'\0' not in stream.read(8192)
+    except OSError:
+        return False
+
+
+def highlight(base, jobs):
+    script = base / 'render.vim'
+    manifest = base / 'files.json'
+    script.write_text(SCRIPT)
+    manifest.write_text(json.dumps(list(jobs.items()), ensure_ascii=False))
+    env = dict(os.environ, VIMCAT_LIST=str(manifest))
+    if env.get('TERM', 'dumb') == 'dumb':
+        env['TERM'] = 'xterm-256color'
+    subprocess.run(
+        ['vim', '--not-a-term', '-N', '-X', '-n', '-i', 'NONE', '-M', '-R',
+         '-S', str(script)], env=env, stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # Vim can normalize encodings, line endings or even decompress a file.
+    # Only use a rendering when removing its colors restores every byte.
+    rendered = {}
+    for source, target in jobs.items():
+        try:
+            data = Path(target).read_bytes()
+            if SGR.sub(b'', data) == Path(source).read_bytes():
+                rendered[source] = target
+        except OSError:
+            continue
+    return rendered
+
+
+def main():
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    mode, args = arguments(sys.argv[1:])
+    before_separator = args[:args.index('--')] if '--' in args else args
+    if '--help' in before_separator:
+        print(__doc__)
+        print('  --color=auto|always|never  default: auto')
+        print('Use --color=always for less -R. Stdin and display options')
+        print('like -A use plain GNU cat output.\n', flush=True)
+    if mode == 'never' or (mode == 'auto' and not sys.stdout.isatty()):
+        run_cat(args)
+    # GNU cat handles control-character display, errors and other options.
+    try:
+        flags, files = getopt.gnu_getopt(args, 'bnsu', OPTIONS)
+    except getopt.GetoptError:
+        run_cat(args)
+    output = os.fstat(1)
+    sources = {name: os.path.join(os.getcwd(), name)
+               for name in dict.fromkeys(files)
+               if name != '-' and not name.endswith(('/', '/.'))
+               and eligible(Path(name), output)}
+    if not sources:
+        run_cat(args)
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            jobs = {name: str(base / str(i)) for i, name in enumerate(
+                dict.fromkeys(sources.values()))}
+            # Vim may change directory while loading the user's settings.
+            rendered = highlight(base, jobs)
+            operands = [rendered.get(sources.get(f), f) for f in files]
+            options = [flag for flag, _ in flags]
+            cat = cat_binary()
+            result = subprocess.run(['cat', *options, '--', *operands],
+                                    executable=cat)
+            return result.returncode
+    except OSError:
+        run_cat(args)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
+

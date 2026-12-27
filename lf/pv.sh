@@ -121,8 +121,8 @@ text_preview() {
     esac
 
     # Syntax highlighting
-    if has bat; then
-        out=$(bat --style=plain --paging=never --color=always --theme=ansi "$f" 2>/dev/null | limit)
+    if has vimcat; then
+        out=$(vimcat --color=always "$f" 2>/dev/null | limit)
         if [ -n "$out" ]; then printf '%s\n' "$out"; return 0; fi
     fi
     if has batcat; then
