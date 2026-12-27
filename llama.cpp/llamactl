@@ -214,7 +214,7 @@ def agent_address():
 
 
 def installed_preset():
-    value = agent_option("--preset")
+    value = agent_option("--models-preset")
     return Path(value).expanduser() if value else DEFAULT_PRESET
 
 
