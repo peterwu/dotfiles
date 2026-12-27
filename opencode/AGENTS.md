@@ -84,3 +84,11 @@ Efficient sandboxed test workflow:
 - Run one minimal smoke check (startup state plus one mapped action)
   before broad assertions; if it fails, inspect startup state before
   blaming the code under test.
+
+# Git commits
+
+When writing a git commit message, wrap all lines to textwidth=80
+characters (subject and body). Keep the subject concise and put details in
+the body. Always follow the commit message conventions used in the
+repository's git log (such as prefix style, capitalization, mood, and
+level of detail).
