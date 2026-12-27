@@ -99,7 +99,8 @@ Notes:
   may contain secrets. Re-run `init` after changing these variables.
   `llamactl` reads `LLAMA_API_KEY` (and `HF_TOKEN`) from the current
   environment first, falling back to the value saved in the installed
-  service file.
+  service file. The saved `LLAMA_API_KEY` is only used when the target
+  router address matches the installed service host and port.
 
 ## The preset (`models.ini`)
 
@@ -158,15 +159,16 @@ defaults to the installed service's `--fit-target`, else `1024`),
 `~/.config/llama/models.ini`), and `--host`/`--port` (router address used
 for memory measurements and reload).
 
-`model list` reads the preset (default `~/.config/llama/models.ini`,
-override with `--preset`) and queries the router for each section's status.
-If the router is not running it still lists the preset sections as
-`[router not running]`; models registered with the router but absent from
-the preset are listed separately.
+`model list` reads the preset (default: the installed service's `--preset`,
+else `~/.config/llama/models.ini`, override with `--preset`) and queries
+the router for each section's status. If the router is not running it still
+lists the preset sections as `[router not running]`; models registered with
+the router but absent from the preset are listed separately.
 
-`model remove` resolves against preset sections using the same full-ID or
-case-insensitive short-alias rules as `load`/`unload`, removes the whole
-section, and reloads the router (`GET /models?reload=1`) if it is running.
+`model remove` reads the same default preset (`--preset` overrides it),
+resolves against preset sections using the same full-ID or case-insensitive
+short-alias rules as `load`/`unload`, removes the whole section, and
+reloads the router (`GET /models?reload=1`) if it is running.
 Otherwise the change applies on the next service start. Weights stay in the
 HF cache; nothing is deleted.
 
@@ -179,7 +181,8 @@ How detection works (mirrors what Llama.app did):
    snapshot with a GGUF (including quant subfolders): main GGUF (+shards),
    `mmproj-*` projector, and `mtp-*`/`dflash-*` draft sidecars (`eagle3-*`
    is ignored as a main file). Quant tag is parsed from the filename or a
-   quant-named parent folder, with `-`, `_`, or `.` separators (for example
+   quant-named parent folder using known quant prefixes (`IQ`, `TQ`, `Q`,
+   `BF`, `FP`, `F`, `MXFP`), with `-`, `_`, or `.` separators (for example
    `Q4_K_M` or `mxfp4`); if several quantizations are cached and none is
    specified, it errors.
 2. **GGUF header** is read by a small built-in parser (GGUF v2/v3, scalar
@@ -245,7 +248,8 @@ Models are resolved via `/v1/models`; `load` returns once accepted while
 `llamactl` (`status`, `model list`, memory probes, reloads, and
 `load`/`unload`) send the first comma-separated value of `LLAMA_API_KEY`
 as a Bearer token when it is set; the key is read from the environment,
-falling back to the installed service plist/unit. Host/port default to the
+falling back to the installed service plist/unit only when the target
+host and port match the installed service. Host/port default to the
 installed service address and can be overridden with `--host`/`--port`.
 These commands do not modify the preset. The underlying API is
 `POST /models/load` / `POST /models/unload` with `{"model": "<id>"}`.

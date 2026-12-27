@@ -78,7 +78,7 @@ def router_request(host, port, path, payload=None, timeout=5, method=None):
     if method is None:
         method = "POST" if payload is not None else "GET"
     headers = {"Content-Type": "application/json"}
-    key = llama_api_key()
+    key = llama_api_key(host, port)
     if key:
         headers["Authorization"] = f"Bearer {key}"
     data = None if payload is None else json.dumps(payload).encode()
@@ -218,12 +218,24 @@ def installed_preset():
     return Path(value).expanduser() if value else DEFAULT_PRESET
 
 
+def preset_path(value):
+    return Path(value).expanduser() if value else installed_preset()
+
+
 def installed_fit_target():
     value = agent_option("--fit-target")
     try:
         return int(value) if value is not None else DEFAULT_FIT_TARGET
     except ValueError:
         return DEFAULT_FIT_TARGET
+
+
+def _is_installed_target(host, port):
+    saved_host, saved_port = agent_address()
+    if saved_port != port:
+        return False
+    return (connect_host(str(host)).strip("[]").lower()
+            == connect_host(saved_host).strip("[]").lower())
 
 
 def router_target(ns):
@@ -308,9 +320,12 @@ def saved_router_env():
         return {}
 
 
-def llama_api_key():
-    key = (os.environ.get("LLAMA_API_KEY")
-           or saved_router_env().get("LLAMA_API_KEY", ""))
+def llama_api_key(host=None, port=None):
+    key = os.environ.get("LLAMA_API_KEY") or ""
+    if not key and ((host is None and port is None)
+                    or (host is not None and port is not None
+                        and _is_installed_target(host, port))):
+        key = saved_router_env().get("LLAMA_API_KEY", "")
     return key.split(",")[0].strip()
 
 
@@ -720,8 +735,9 @@ def download_model(repo, quant, siblings):
         die(f"llama download failed with exit code {rc}")
 
 
-_QUANT_TAG_RE = re.compile(r"(?:^|[-_.])([A-Za-z0-9_]*\d[A-Za-z0-9_]*)$")
-_PARENT_QUANT_RE = re.compile(r"^[A-Za-z0-9_]*\d[A-Za-z0-9_]*$")
+_QUANT = r"(?:IQ|TQ|Q|BF|FP|F|MXFP)\d+(?:_[A-Za-z0-9]+)*"
+_QUANT_TAG_RE = re.compile(rf"(?:^|[-_.])({_QUANT})$", re.IGNORECASE)
+_PARENT_QUANT_RE = re.compile(_QUANT, re.IGNORECASE)
 
 
 def _tag_from_name(name):
@@ -1113,8 +1129,7 @@ def cmd_add(ns):
     if "/" not in repo:
         die(f"expected <org/repo[:quant]>, got {arg!r}")
 
-    preset = (Path(ns.preset).expanduser() if ns.preset
-              else installed_preset())
+    preset = preset_path(ns.preset)
     fit_target_mib = (ns.fit_target_mib if ns.fit_target_mib is not None
                       else installed_fit_target())
 
@@ -1278,7 +1293,7 @@ def router_model_statuses(host, port):
 
 def cmd_model_list(ns):
     """List preset sections with router status, plus any extra router models."""
-    preset = Path(ns.preset).expanduser()
+    preset = preset_path(ns.preset)
     names = section_names(read_preset_lines(preset))
     host, port = router_target(ns)
     statuses = None
@@ -1317,7 +1332,7 @@ def cmd_model_list(ns):
 
 def cmd_model_remove(ns):
     """Remove a model section from the preset and reload the router."""
-    preset = Path(ns.preset).expanduser()
+    preset = preset_path(ns.preset)
     model_id = resolve_preset_model_id(preset, ns.model)
     remove_section(preset, model_id)
     host, port = router_target(ns)
@@ -1397,13 +1412,17 @@ def main(argv=None):
                          "from the HF cache)")
 
     pl = pm_sub.add_parser("list", help="list preset models and router status")
-    pl.add_argument("--preset", default=str(DEFAULT_PRESET))
+    pl.add_argument("--preset", default=None,
+                    help="models preset file (default: installed service "
+                         f"preset, else {DEFAULT_PRESET})")
     pl.add_argument("--host", default=None)
     pl.add_argument("--port", type=int, default=None)
 
     pr = pm_sub.add_parser("remove", help="remove a model section from the preset")
     pr.add_argument("model", help="short model name (e.g. Qwen2.5-Coder) or full model ID")
-    pr.add_argument("--preset", default=str(DEFAULT_PRESET))
+    pr.add_argument("--preset", default=None,
+                    help="models preset file (default: installed service "
+                         f"preset, else {DEFAULT_PRESET})")
     pr.add_argument("--host", default=None)
     pr.add_argument("--port", type=int, default=None)
 
