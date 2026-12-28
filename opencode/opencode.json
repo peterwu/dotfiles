@@ -1,0 +1,127 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "local/qwen4-35b-a3b",
+  "providers": {
+    "local": {
+      "name": "llama.cpp",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:9931/v1"
+      },
+      "models": {
+        "muse-glimmer-1.5-30b": {
+          "modelID": "ggml-org/Muse-Glimmer-1.5-30B-GGUF:Q4_K_M",
+          "name": "Muse Glimmer 1.5 30B (Q4_K_M)",
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image"],
+            "output": ["text"]
+          },
+          "limit": {
+            "context": 65536,
+            "output": 4096
+          }
+        },
+        "qwen2.5-coder-7b": {
+          "modelID": "ggml-org/Qwen2.5-Coder-7B-Q8_0-GGUF:Q8_0",
+          "name": "Qwen2.5-Coder 7B (Q8_0)",
+          "capabilities": {
+            "tools": true,
+            "input": ["text"],
+            "output": ["text"]
+          },
+          "limit": {
+            "context": 8192,
+            "output": 4096
+          }
+        },
+        "qwen4-35b-a3b": {
+          "modelID": "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M",
+          "name": "Qwen 4 35B A3B (Q4_K_M)",
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image", "video"],
+            "output": ["text"]
+          },
+          "limit": {
+            "context": 65536,
+            "output": 4096
+          }
+        },
+        "gemma-4-26b-a4b-it": {
+          "modelID": "ggml-org/gemma-4-26B-A4B-it-GGUF:Q4_0",
+          "name": "Gemma 4 26B A4B it (Q4_0)",
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image"],
+            "output": ["text"]
+          },
+          "limit": {
+            "context": 131072,
+            "output": 4096
+          }
+        }
+      }
+    },
+    "conductor": {
+      "name": "Conductor",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:18686/v1"
+      },
+      "models": {
+        "local": {
+          "modelID": "local",
+          "name": "Qwen 4 35B A3B (Q4_K_M)",
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image", "video"],
+            "output": ["text"]
+          },
+          "limit": {
+            "context": 65536,
+            "output": 4096
+          }
+        }
+      }
+    }
+  },
+  "agents": {
+    "conduct": {
+      "mode": "primary",
+      "model": "conductor/local",
+      "description": "Plans work, delegates to worker and checker, stays read-only",
+      "system": "Plan the work, delegate edits to worker, have checker verify them, then summarise. You are read-only. Give every task a goal, files, constraints and verification steps.",
+      "permissions": [
+        { "action": "*", "resource": "*", "effect": "deny" },
+        { "action": "read", "resource": "*", "effect": "allow" },
+        { "action": "read", "resource": "*.env", "effect": "deny" },
+        { "action": "glob", "resource": "*", "effect": "allow" },
+        { "action": "grep", "resource": "*", "effect": "allow" },
+        { "action": "subagent", "resource": "worker", "effect": "allow" },
+        { "action": "subagent", "resource": "checker", "effect": "allow" }
+      ]
+    },
+    "worker": {
+      "mode": "subagent",
+      "description": "Implements one well-defined task and reports back",
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "permissions": [
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "*", "effect": "ask" }
+      ]
+    },
+    "checker": {
+      "mode": "subagent",
+      "description": "Verifies finished work by reading diffs and running tests",
+      "model": "opencode/muse-ember-1.1-free",
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "*", "effect": "ask" },
+        { "action": "shell", "resource": "git diff*", "effect": "allow" },
+        { "action": "shell", "resource": "git status*", "effect": "allow" }
+      ]
+    }
+  }
+}
