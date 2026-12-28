@@ -6,13 +6,14 @@
 #
 # Optional tools are detected at runtime; the script works with POSIX tools
 # alone (file, tar, unzip, xxd/hexdump, ...). Homebrew/local paths are added so
-# tools are found even when lf is launched with a minimal PATH.
+# tools are found even when lf is launched with a minimal PATH; $HOME/.local/bin
+# goes first so local tools always take precedence.
 
 f=$1
 w=${2:-80}
 h=${3:-40}
 
-PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin"
+PATH="$HOME/.local/bin:$PATH:/usr/local/bin:/opt/homebrew/bin"
 export PATH
 
 case "$w" in ''|*[!0-9]*) w=80 ;; esac
@@ -106,35 +107,13 @@ text_preview() {
         fi
     fi
 
-    # Markdown
-    case "$ext" in
-        md|markdown|mkd)
-            if has glow; then
-                out=$(glow -w "$w" "$f" 2>/dev/null | limit)
-                if [ -n "$out" ]; then printf '%s\n' "$out"; return 0; fi
-            fi
-            if has mdcat; then
-                out=$(mdcat "$f" 2>/dev/null | limit)
-                if [ -n "$out" ]; then printf '%s\n' "$out"; return 0; fi
-            fi
-            ;;
-    esac
+    # Markdown is not rendered here: mdd needs a TTY and the previewer's
+    # stdout is a pipe, so .md files fall through to syntax highlighting.
+    # Full-screen mdd preview is bound to `i` in lfrc.
 
-    # Syntax highlighting
+    # Syntax highlighting (vimcat only)
     if has vimcat; then
         out=$(vimcat --color=always "$f" 2>/dev/null | limit)
-        if [ -n "$out" ]; then printf '%s\n' "$out"; return 0; fi
-    fi
-    if has batcat; then
-        out=$(batcat --style=plain --paging=never --color=always --theme=ansi "$f" 2>/dev/null | limit)
-        if [ -n "$out" ]; then printf '%s\n' "$out"; return 0; fi
-    fi
-    if has highlight; then
-        out=$(highlight -O ansi "$f" 2>/dev/null | limit)
-        if [ -n "$out" ]; then printf '%s\n' "$out"; return 0; fi
-    fi
-    if has pygmentize; then
-        out=$(pygmentize -g "$f" 2>/dev/null | limit)
         if [ -n "$out" ]; then printf '%s\n' "$out"; return 0; fi
     fi
 
