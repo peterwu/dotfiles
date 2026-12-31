@@ -1,6 +1,6 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "default_agent": "lead",
+  "default_agent": "plan",
   "model": "local/qwen4-35b-a3b",
   "providers": {
     "local": {
@@ -10,9 +10,9 @@
         "baseURL": "http://127.0.0.1:9931/v1"
       },
       "models": {
-        "qwen2.5-coder-7b": {
-          "modelID": "ggml-org/Qwen2.5-Coder-7B-Q8_0-GGUF:Q8_0",
-          "name": "Qwen2.5-Coder 7B (Q8_0)",
+        "qwen2.5-coder-3b": {
+          "modelID": "ggml-org/Qwen2.5-Coder-3B-Q8_0-GGUF:Q8_0",
+          "name": "Qwen2.5-Coder 3B (Q8_0)",
           "capabilities": {
             "tools": true,
             "input": ["text"],
@@ -33,30 +33,7 @@
             "output": ["text"]
           },
           "limit": {
-            "context": 180224,
-            "output": 16384
-          }
-        }
-      }
-    },
-    "conductor": {
-      "name": "Conductor",
-      "package": "@opencode/ai/providers/openai-compatible",
-      "settings": {
-        "baseURL": "http://127.0.0.1:18686/v1"
-      },
-      "models": {
-        "local": {
-          "modelID": "local",
-          "name": "Qwen 4 35B A3B (Q4_K_M)",
-          "settings": { "reasoningEffort": "high" },
-          "capabilities": {
-            "tools": true,
-            "input": ["text", "image", "video"],
-            "output": ["text"]
-          },
-          "limit": {
-            "context": 180224,
+            "context": 65536,
             "output": 16384
           }
         }
@@ -66,7 +43,7 @@
   "agents": {
     "lead": {
       "mode": "primary",
-      "model": "conductor/local",
+      "model": "local/qwen4-35b-a3b",
       "description": "Plans work, delegates to worker and checker, stays read-only",
       "system": "Plan the work, delegate edits to worker, have checker verify them, then summarise. You are read-only. Give every task a goal, files, constraints and verification steps.",
       "permissions": [
