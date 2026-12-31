@@ -1,7 +1,14 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "default_agent": "plan",
-  "model": "local/qwen4-35b-a3b",
+  "agents": {
+    "build": {
+      "model": "opencode/deepseek-v4.1-flash-free"
+    },
+    "plan": {
+      "model": "opencode/muse-ember-1.1-free"
+    }
+  },
   "providers": {
     "local": {
       "name": "llama.cpp",
@@ -22,60 +29,8 @@
             "context": 8192,
             "output": 4096
           }
-        },
-        "qwen4-35b-a3b": {
-          "modelID": "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M",
-          "name": "Qwen 4 35B A3B (Q4_K_M)",
-          "settings": { "reasoningEffort": "high" },
-          "capabilities": {
-            "tools": true,
-            "input": ["text", "image", "video"],
-            "output": ["text"]
-          },
-          "limit": {
-            "context": 65536,
-            "output": 16384
-          }
         }
       }
-    }
-  },
-  "agents": {
-    "lead": {
-      "mode": "primary",
-      "model": "local/qwen4-35b-a3b",
-      "description": "Plans work, delegates to worker and checker, stays read-only",
-      "system": "Plan the work, delegate edits to worker, have checker verify them, then summarise. You are read-only. Give every task a goal, files, constraints and verification steps.",
-      "permissions": [
-        { "action": "*", "resource": "*", "effect": "deny" },
-        { "action": "read", "resource": "*", "effect": "allow" },
-        { "action": "read", "resource": "*.env", "effect": "deny" },
-        { "action": "glob", "resource": "*", "effect": "allow" },
-        { "action": "grep", "resource": "*", "effect": "allow" },
-        { "action": "subagent", "resource": "worker", "effect": "allow" },
-        { "action": "subagent", "resource": "checker", "effect": "allow" }
-      ]
-    },
-    "worker": {
-      "mode": "subagent",
-      "description": "Implements one well-defined task and reports back",
-      "model": "opencode/deepseek-v4.1-flash-free",
-      "permissions": [
-        { "action": "subagent", "resource": "*", "effect": "deny" },
-        { "action": "shell", "resource": "*", "effect": "ask" }
-      ]
-    },
-    "checker": {
-      "mode": "subagent",
-      "description": "Verifies finished work by reading diffs and running tests",
-      "model": "opencode/muse-ember-1.1-free",
-      "permissions": [
-        { "action": "edit", "resource": "*", "effect": "deny" },
-        { "action": "subagent", "resource": "*", "effect": "deny" },
-        { "action": "shell", "resource": "*", "effect": "ask" },
-        { "action": "shell", "resource": "git diff*", "effect": "allow" },
-        { "action": "shell", "resource": "git status*", "effect": "allow" }
-      ]
     }
   }
 }

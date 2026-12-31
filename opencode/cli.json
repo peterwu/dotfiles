@@ -1,0 +1,16 @@
+{
+  "$schema": "https://opencode.ai/v2/cli.json",
+  "session": {
+    "thinking": "hide",
+    "sidebar": "hide"
+  },
+  "mini": {
+    "thinking": "hide"
+  },
+  "tabs": {
+    "mode": "off"
+  },
+  "theme": {
+    "name": "system"
+  }
+}
