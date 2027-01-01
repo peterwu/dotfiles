@@ -1,8 +1,20 @@
 ---
 description: Verifies finished work by reading diffs and running tests
 mode: subagent
-model: opencode/muse-ember-1.1-free
+model: opencode-go/glm-5.3
 permissions:
+  - action: read
+    resource: "*"
+    effect: allow
+  - action: read
+    resource: "*.env*"
+    effect: deny
+  - action: glob
+    resource: "*"
+    effect: allow
+  - action: grep
+    resource: "*"
+    effect: allow
   - action: edit
     resource: "*"
     effect: deny
@@ -17,6 +29,21 @@ permissions:
     effect: allow
   - action: shell
     resource: "git status*"
+    effect: allow
+  - action: shell
+    resource: "npm test*"
+    effect: allow
+  - action: shell
+    resource: "npm run test*"
+    effect: allow
+  - action: shell
+    resource: "pytest*"
+    effect: allow
+  - action: shell
+    resource: "cargo test*"
+    effect: allow
+  - action: shell
+    resource: "go test*"
     effect: allow
 ---
 

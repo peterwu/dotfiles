@@ -1,8 +1,23 @@
 ---
 description: Implements one well-defined task and reports back
 mode: subagent
-model: opencode/deepseek-v4.1-flash-free
+model: opencode-go/deepseek-v4.1-flash
 permissions:
+  - action: read
+    resource: "*"
+    effect: allow
+  - action: read
+    resource: "*.env*"
+    effect: deny
+  - action: glob
+    resource: "*"
+    effect: allow
+  - action: grep
+    resource: "*"
+    effect: allow
+  - action: edit
+    resource: "*"
+    effect: allow
   - action: subagent
     resource: "*"
     effect: deny

@@ -3,10 +3,10 @@
   "default_agent": "plan",
   "agents": {
     "build": {
-      "model": "opencode/deepseek-v4.1-flash-free"
+      "model": "opencode-go/deepseek-v4.1-flash"
     },
     "plan": {
-      "model": "opencode/muse-ember-1.1-free"
+      "model": "opencode-go/kimi-k3.1-pro"
     }
   },
   "providers": {
@@ -26,7 +26,7 @@
             "output": ["text"]
           },
           "limit": {
-            "context": 8192,
+            "context": 16384,
             "output": 4096
           }
         }

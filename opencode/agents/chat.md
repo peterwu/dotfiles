@@ -1,7 +1,7 @@
 ---
 description: Personal general-purpose conversational AI assistant
 mode: primary
-model: opencode/hy4-flash-free
+model: opencode-go/iceman-contributor-free
 permissions:
   - action: "*"
     resource: "*"
